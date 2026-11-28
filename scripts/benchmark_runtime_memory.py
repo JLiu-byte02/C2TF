@@ -85,8 +85,9 @@ def bench_c2tf_variants(ckpt_path: Path, device: torch.device, repeats: int = 5)
         bpp = torch.rand((1, L, L), dtype=torch.float32, device=device) * 0.1
         bpp = 0.5 * (bpp + bpp.transpose(-1, -2))
         pent = torch.zeros_like(bpp)
-        feats = {"bpp": bpp, "bpp_entropy": pent}
+        feat_map = {"bpp": bpp, "bpp_entropy": pent}
         dch = model.data_channels()
+        feats = torch.stack([feat_map[c] for c in dch], dim=1) if dch else None
 
         def _sync():
             if device.type == "cuda":

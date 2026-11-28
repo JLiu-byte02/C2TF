@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Generate all ICML 2027 C2TF-v2, multi-seed bpRNA, and ArchiveII YAML configs."""
+"""Generate C2TF+ (convex_gate_v2) and 3-seed bpRNA / polar ArchiveII YAML configs."""
 from __future__ import annotations
 
 import copy
@@ -7,13 +7,12 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT_ROOT = ROOT / "configs" / "c2tf_v2"
+OUT_ROOT = ROOT / "configs" / "c2tf_plus"
 
-FAMILIES = ["5s", "srp", "RNaseP", "tRNA", "telomerase", "tmRNA", "16s", "23s", "grp1"]
 POLAR_FAMILIES = ["telomerase", "tmRNA"]
 
 
-def base_train_block(*, aux_seq_weight: float = 0.25) -> dict:
+def base_train_block(*, aux_seq_weight: float = 0.0) -> dict:
     block = {
         "epochs": 15,
         "batch_size": 1,
@@ -68,28 +67,7 @@ def backbone_block() -> dict:
     }
 
 
-def head_kwargs_v2() -> dict:
-    return {
-        "channels": ["s0", "bpp", "bpp_entropy", "log_distance", "candidate_mask"],
-        "conv_dim": 64,
-        "depth": 4,
-        "kernel_size": 3,
-        "base_blocks": 2,
-        "base_conv_dim": 64,
-        "zero_init": True,
-        "fusion_mode": "decoupled_convex_gate",
-        "prior_eps": 1.0e-4,
-        "gate_init_bias": -1.0,
-        "s0_dropout_prob": 0.30,
-        "s0_dropout_prob_end": 0.10,
-        "s0_shift_range": [-4.0, -1.2],
-        "prior_scale_init": 1.0,
-        "prior_bias_init": 0.0,
-        "phys_residual_scale": 2.0,
-    }
-
-
-def head_kwargs_v1() -> dict:
+def head_kwargs_c2tf_v1() -> dict:
     return {
         "channels": ["s0", "bpp", "bpp_entropy", "log_distance", "candidate_mask"],
         "conv_dim": 64,
@@ -108,28 +86,26 @@ def head_kwargs_v1() -> dict:
     }
 
 
+def head_kwargs_c2tf_plus() -> dict:
+    kw = head_kwargs_c2tf_v1()
+    kw["fusion_mode"] = "convex_gate_v2"
+    kw["s0_silence_prob"] = 0.50
+    return kw
+
+
 def make_bprna_cfg(variant: str, seed: int) -> dict:
-    aux_w = 0.25
-    if variant == "c2tf_v2":
-        head_kw = head_kwargs_v2()
-        run_name = f"c2tf_v2_bprna_s{seed}"
-    elif variant == "c2tf_v2_wo_aux_bce":
-        head_kw = head_kwargs_v2()
-        aux_w = 0.0
-        run_name = f"c2tf_v2_wo_aux_bce_bprna_s{seed}"
-    elif variant == "c2tf_v2_wo_phys_bound":
-        head_kw = head_kwargs_v2()
-        head_kw["phys_residual_scale"] = 12.0
-        run_name = f"c2tf_v2_wo_phys_bound_bprna_s{seed}"
-    elif variant == "c2tf_v1":
-        head_kw = head_kwargs_v1()
-        aux_w = 0.0
+    aux_w = 0.0
+    if variant == "c2tf_plus":
+        head_kw = head_kwargs_c2tf_plus()
+        aux_w = 0.05
+        run_name = f"c2tf_plus_bprna_s{seed}"
+    elif variant == "c2tf_full":
+        head_kw = head_kwargs_c2tf_v1()
         run_name = f"bprna_c2tf_full_s{seed}"
     elif variant == "wo_convex_gate":
-        head_kw = head_kwargs_v1()
+        head_kw = head_kwargs_c2tf_v1()
         head_kw["fusion_mode"] = "additive"
         head_kw["s0_dropout_prob"] = 0.0
-        aux_w = 0.0
         run_name = f"bprna_c2tf_wo_convex_gate_s{seed}"
     else:
         raise ValueError(variant)
@@ -171,8 +147,23 @@ def make_bprna_cfg(variant: str, seed: int) -> dict:
     }
 
 
-def make_archiveii_v2_cfg(family: str, seed: int) -> dict:
-    run_name = f"c2tf_v2_arch_{family}_s{seed}"
+def make_archiveii_cfg(family: str, variant: str, seed: int) -> dict:
+    aux_w = 0.0
+    if variant == "c2tf_plus":
+        head_kw = head_kwargs_c2tf_plus()
+        aux_w = 0.05
+        run_name = f"c2tf_plus_arch_{family}_s{seed}"
+    elif variant == "c2tf_full":
+        head_kw = head_kwargs_c2tf_v1()
+        run_name = f"c2tf_arch_{family}_s{seed}"
+    elif variant == "wo_convex_gate":
+        head_kw = head_kwargs_c2tf_v1()
+        head_kw["fusion_mode"] = "additive"
+        head_kw["s0_dropout_prob"] = 0.0
+        run_name = f"c2tf_arch_{family}_wo_convex_gate_s{seed}"
+    else:
+        raise ValueError(variant)
+
     return {
         "run_name": run_name,
         "seed": int(seed),
@@ -194,9 +185,9 @@ def make_archiveii_v2_cfg(family: str, seed: int) -> dict:
         },
         "model": {
             "backbone": backbone_block(),
-            "head": {"type": "wide2d", "kwargs": head_kwargs_v2()},
+            "head": {"type": "wide2d", "kwargs": copy.deepcopy(head_kw)},
         },
-        "train": base_train_block(aux_seq_weight=0.25),
+        "train": base_train_block(aux_seq_weight=aux_w),
         "selection": {
             "metric": "rna_macro_official_flexible_f1",
             "thresholds": "0.01:0.50:0.01",
@@ -213,40 +204,33 @@ def write_yaml(path: Path, payload: dict, comment: str) -> None:
 
 def main() -> int:
     bprna_specs = [
-        ("c2tf_v2", 17, "C2TF-v2 Anchored Decoupled Convex Gate bpRNA flagship (seed=17)"),
-        ("c2tf_v2", 42, "C2TF-v2 Anchored Decoupled Convex Gate bpRNA flagship (seed=42)"),
-        ("c2tf_v2", 73, "C2TF-v2 Anchored Decoupled Convex Gate bpRNA flagship (seed=73)"),
-        ("c2tf_v1", 42, "C2TF-v1 Coupled Convex Gate bpRNA comparison (seed=42)"),
-        ("c2tf_v1", 73, "C2TF-v1 Coupled Convex Gate bpRNA comparison (seed=73)"),
-        ("wo_convex_gate", 42, "w/o Convex Gate Additive Residual bpRNA comparison (seed=42)"),
-        ("wo_convex_gate", 73, "w/o Convex Gate Additive Residual bpRNA comparison (seed=73)"),
-        ("c2tf_v2_wo_aux_bce", 17, "C2TF-v2 Ablation: w/o Aux Sequence BCE (seed=17)"),
-        ("c2tf_v2_wo_phys_bound", 17, "C2TF-v2 Ablation: w/o Bounded Physics Residual (seed=17)"),
+        ("c2tf_plus", 17, "C2TF+ (convex_gate_v2) bpRNA flagship (seed=17)"),
+        ("c2tf_plus", 42, "C2TF+ (convex_gate_v2) bpRNA flagship (seed=42)"),
+        ("c2tf_plus", 73, "C2TF+ (convex_gate_v2) bpRNA flagship (seed=73)"),
+        ("c2tf_full", 42, "C2TF (convex_gate) bpRNA multi-seed (seed=42)"),
+        ("c2tf_full", 73, "C2TF (convex_gate) bpRNA multi-seed (seed=73)"),
+        ("wo_convex_gate", 42, "w/o ConvexGate (Additive) bpRNA multi-seed (seed=42)"),
+        ("wo_convex_gate", 73, "w/o ConvexGate (Additive) bpRNA multi-seed (seed=73)"),
     ]
     for var, seed, desc in bprna_specs:
         cfg = make_bprna_cfg(var, seed)
         write_yaml(OUT_ROOT / f"{cfg['run_name']}.yaml", cfg, desc)
 
-    count_arch = 0
-    for fam in FAMILIES:
-        cfg = make_archiveii_v2_cfg(fam, 17)
-        write_yaml(
-            OUT_ROOT / f"{cfg['run_name']}.yaml",
-            cfg,
-            f"C2TF-v2 ArchiveII Leave-One-Family-Out ({fam}, seed=17)",
-        )
-        count_arch += 1
-    for fam in POLAR_FAMILIES:
-        for seed in (42, 73):
-            cfg = make_archiveii_v2_cfg(fam, seed)
-            write_yaml(
-                OUT_ROOT / f"{cfg['run_name']}.yaml",
-                cfg,
-                f"C2TF-v2 ArchiveII Polar Multi-Seed ({fam}, seed={seed})",
-            )
-            count_arch += 1
+    arch_specs = [
+        ("telomerase", "c2tf_plus", 17, "C2TF+ ArchiveII Telomerase polar validation (seed=17)"),
+        ("tmRNA", "c2tf_plus", 17, "C2TF+ ArchiveII tmRNA polar validation (seed=17)"),
+        ("telomerase", "c2tf_full", 42, "C2TF ArchiveII Telomerase multi-seed (seed=42)"),
+        ("telomerase", "c2tf_full", 73, "C2TF ArchiveII Telomerase multi-seed (seed=73)"),
+        ("tmRNA", "c2tf_full", 42, "C2TF ArchiveII tmRNA multi-seed (seed=42)"),
+        ("tmRNA", "c2tf_full", 73, "C2TF ArchiveII tmRNA multi-seed (seed=73)"),
+        ("telomerase", "wo_convex_gate", 42, "w/o ConvexGate ArchiveII Telomerase multi-seed (seed=42)"),
+        ("telomerase", "wo_convex_gate", 73, "w/o ConvexGate ArchiveII Telomerase multi-seed (seed=73)"),
+    ]
+    for fam, var, seed, desc in arch_specs:
+        cfg = make_archiveii_cfg(fam, var, seed)
+        write_yaml(OUT_ROOT / f"{cfg['run_name']}.yaml", cfg, desc)
 
-    print(f"Generated {len(bprna_specs)} bpRNA configs + {count_arch} ArchiveII configs in {OUT_ROOT}")
+    print(f"Generated {len(bprna_specs)} bpRNA + {len(arch_specs)} ArchiveII configs under {OUT_ROOT}")
     return 0
 
 

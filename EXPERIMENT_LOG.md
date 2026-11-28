@@ -44,5 +44,22 @@ Full table exported to [`results/tables/table10_pdb_3d_and_baselines.md`](result
   2. Cosine-annealing `S0-Dropout` down to `0.10` in the fully unfrozen epochs (13–15) starved the gate of negative-logit takeover gradients (`G` peaked at `0.366` under $\Delta S_0 = -8.0$ vs. `0.780` in `C2TF-v1`).
 
 ### 2.2 `C2TF+` (`convex_gate_v2`): Signed Disagreement Gate + Pure-Silence OOD Prior Exposure
-- **Architecture Upgrade**: Retains joint `BPP`-aware 2D spatial refinement $R_{ij}$ and constant `s0_dropout_prob = 0.35`, replaces unsigned discrepancy $|p_{s0} - B|$ with **signed directional discrepancy** $[\operatorname{ReLU}(B - p_{s0}),\, \operatorname{ReLU}(p_{s0} - B)]$ (separating "physics sees missed stem" from "sequence sees non-nested/pseudoknot motif"), injects `s0_silence_prob = 0.50` pure-silence OOD corruption during dropout, and anchors clean `base_logits` with lightweight `aux_seq_weight = 0.05`.
-- **Next**: Validate `c2tf_plus_arch_telomerase_s17` and launch 3-seed (`{17, 42, 73}`) flagship & ablation runs across `bpRNA` and polar `ArchiveII` folds.
+- **Architecture Tested**: Retains joint `BPP`-aware 2D spatial refinement $R_{ij}$ and constant `s0_dropout_prob = 0.35`, replaces unsigned discrepancy $|p_{s0} - B|$ with **signed directional discrepancy** $[\operatorname{ReLU}(B - p_{s0}),\, \operatorname{ReLU}(p_{s0} - B)]$ (separating "physics sees missed stem" from "sequence sees non-nested/pseudoknot motif"), injects `s0_silence_prob = 0.50` pure-silence OOD corruption during dropout, and anchors clean `base_logits` with lightweight `aux_seq_weight = 0.05`.
+
+### 2.3 Controlled OOD Mechanism Comparison (`Telomerase`, `seed=17`, Weight Soup)
+Comparing three end-to-end 650M formulations trained on identical ArchiveII `Telomerase` holdout splits (`n=3{,}447` train, `n=383` valid lock, `n=35` OOD test):
+
+| Variant (`convex_gate` Family) | Valid Lock Flex-F1 | Telomerase ExF1 | Flex-F1 | Exact DP F1 | ECE | AUPRC | Stress $\Delta S_0=-8.0$ (Mean / Hi-BPP Gate) | Valid `base_s0` Pos/Neg | Valid `gate` Pos/Neg |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`C2TF-v1` (`convex_gate`, canonical)** | 0.9603 | **0.3923** | **0.4161** | **0.3901** | **0.0010** | **0.3023** | **0.4653** (`0.780 / 0.718`) | `-4.883 / -9.978` | `0.4537 / 0.6029` |
+| `C2TF+` (`convex_gate_v2`, `aux=0.05`) | 0.9620 | 0.2559 | 0.2738 | 0.2474 | 0.0017 | 0.1572 | 0.0853 (`0.359 / 0.327`) | `+5.260 / -11.682` | `0.0531 / 0.3572` |
+| `Decoupled-ResNet` (`aux=0.25`, annealed) | **0.9659** | 0.1900 | 0.2024 | 0.1737 | 0.0020 | 0.1801 | 0.0185 (`0.346 / 0.366`) | `+10.797 / -7.317` | `0.1308 / 0.1691` |
+
+- **Scientific Insight**: Even lightweight direct BCE supervision on `base_logits` (`aux_seq_weight = 0.05` in `C2TF+`) flips validation positive `base_s0` logits from `-4.883` (`C2TF-v1`) to `+5.260`, causing the gate on in-distribution positive pairs to collapse to `0.0531` (vs. `0.4537` in `C2TF-v1`). Consequently, while `C2TF+` recovers `+6.59 pp` over `Decoupled-ResNet` (`0.2559` vs. `0.1900`), **canonical un-pinned `C2TF-v1` (`convex_gate`) remains strictly superior on severe OOD generalization (`+13.64 pp` on `Telomerase` and `+38.00 pp` under $\Delta S_0=-8.0$)**. Because `C2TF-v1` never pins `S^{(0)}` independently to binary ground truth, its gate stays well-balanced (`0.454` ID, rising to `0.780` under suppression).
+
+### 2.4 Cross-Model Inference Latency & Peak VRAM Scaling ($L \in [64, 1024]$)
+Exported full length-scaling benchmark to [`results/tables/table11_runtime_and_memory.md`](results/tables/table11_runtime_and_memory.md):
+- At $L=256$ nt on an 8 GB BF16 GPU, `C2TF 650M + Greedy` runs in **`54.70 ms`** (`2,817.0 MB` peak VRAM; `50.42 ms` / `2,549.0 MB` for sequence-only `RiNALMo 650M`), vs. `103.21 ms` for `ViennaRNA Centroid (CPU 4T)`, `1,088.38 ms` for `RNA-FM (CPU 4T)`, `1,993.16 ms` for `sincFold (CPU 4T)`, and `2,963.69 ms` for `MXfold2 (CPU 4T)`.
+- At $L=1024$ nt, `RNA-FM` fails (`>1022` nt limit) and `sincFold (CPU)` takes `32.10 s`, whereas `C2TF 650M + Greedy` fits comfortably in **`7,566.1 MB`** (`< 8 GB`) and finishes in `838.15 ms` (`1,884.60 ms` with Exact Nussinov DP).
+
+- **Next**: Benchmark `C2TF+` on pseudoknot-rich `tmRNA` and `bpRNA` (`TR0`), complete 3-seed (`{17, 42, 73}`) uncertainty quantification for `C2TF-v1` vs. `w/o ConvexGate` across `bpRNA` and polar `ArchiveII` folds.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Fault-tolerant Slurm GPU worker queue for ICML 2027 C2TF-v2, multi-seed bpRNA, and ArchiveII."""
+"""Fault-tolerant Slurm GPU worker queue for C2TF+ and 3-seed bpRNA / polar ArchiveII suite."""
 from __future__ import annotations
 
 import argparse
@@ -20,31 +20,23 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # (run_name, config_rel_path, primary_ckpt, make_soup, export_cases)
 V2_CORE_TASKS: List[Tuple[str, str, str, bool, bool]] = [
-    # Flagship bpRNA 3-seed C2TF-v2
-    ("c2tf_v2_bprna_s17", "configs/c2tf_v2/c2tf_v2_bprna_s17.yaml", "best", True, True),
-    ("c2tf_v2_bprna_s42", "configs/c2tf_v2/c2tf_v2_bprna_s42.yaml", "best", True, False),
-    ("c2tf_v2_bprna_s73", "configs/c2tf_v2/c2tf_v2_bprna_s73.yaml", "best", True, False),
-    # ArchiveII polar folds 3-seed & remaining folds (s17 telomerase runs locally first)
-    ("c2tf_v2_arch_tmRNA_s17", "configs/c2tf_v2/c2tf_v2_arch_tmRNA_s17.yaml", "soup", True, True),
-    ("c2tf_v2_arch_telomerase_s42", "configs/c2tf_v2/c2tf_v2_arch_telomerase_s42.yaml", "soup", True, False),
-    ("c2tf_v2_arch_telomerase_s73", "configs/c2tf_v2/c2tf_v2_arch_telomerase_s73.yaml", "soup", True, False),
-    ("c2tf_v2_arch_tmRNA_s42", "configs/c2tf_v2/c2tf_v2_arch_tmRNA_s42.yaml", "soup", True, False),
-    ("c2tf_v2_arch_tmRNA_s73", "configs/c2tf_v2/c2tf_v2_arch_tmRNA_s73.yaml", "soup", True, False),
-    ("c2tf_v2_arch_16s_s17", "configs/c2tf_v2/c2tf_v2_arch_16s_s17.yaml", "soup", True, False),
-    ("c2tf_v2_arch_23s_s17", "configs/c2tf_v2/c2tf_v2_arch_23s_s17.yaml", "soup", True, False),
-    ("c2tf_v2_arch_RNaseP_s17", "configs/c2tf_v2/c2tf_v2_arch_RNaseP_s17.yaml", "soup", True, False),
-    ("c2tf_v2_arch_grp1_s17", "configs/c2tf_v2/c2tf_v2_arch_grp1_s17.yaml", "soup", True, False),
-    ("c2tf_v2_arch_srp_s17", "configs/c2tf_v2/c2tf_v2_arch_srp_s17.yaml", "soup", True, False),
-    ("c2tf_v2_arch_tRNA_s17", "configs/c2tf_v2/c2tf_v2_arch_tRNA_s17.yaml", "soup", True, False),
-    ("c2tf_v2_arch_5s_s17", "configs/c2tf_v2/c2tf_v2_arch_5s_s17.yaml", "soup", True, False),
-    ("c2tf_v2_arch_telomerase_s17", "configs/c2tf_v2/c2tf_v2_arch_telomerase_s17.yaml", "soup", True, True),
-    # Controlled bpRNA ablations & multi-seed comparisons
-    ("c2tf_v2_wo_aux_bce_bprna_s17", "configs/c2tf_v2/c2tf_v2_wo_aux_bce_bprna_s17.yaml", "best", False, False),
-    ("c2tf_v2_wo_phys_bound_bprna_s17", "configs/c2tf_v2/c2tf_v2_wo_phys_bound_bprna_s17.yaml", "best", False, False),
-    ("bprna_c2tf_full_s42", "configs/c2tf_v2/bprna_c2tf_full_s42.yaml", "best", True, False),
-    ("bprna_c2tf_full_s73", "configs/c2tf_v2/bprna_c2tf_full_s73.yaml", "best", True, False),
-    ("bprna_c2tf_wo_convex_gate_s42", "configs/c2tf_v2/bprna_c2tf_wo_convex_gate_s42.yaml", "best", False, False),
-    ("bprna_c2tf_wo_convex_gate_s73", "configs/c2tf_v2/bprna_c2tf_wo_convex_gate_s73.yaml", "best", False, False),
+    # Flagship bpRNA 3-seed comparison & C2TF+
+    ("bprna_c2tf_full_s42", "configs/c2tf_plus/bprna_c2tf_full_s42.yaml", "best", True, False),
+    ("bprna_c2tf_full_s73", "configs/c2tf_plus/bprna_c2tf_full_s73.yaml", "best", True, False),
+    ("c2tf_plus_bprna_s17", "configs/c2tf_plus/c2tf_plus_bprna_s17.yaml", "best", True, True),
+    ("bprna_c2tf_wo_convex_gate_s42", "configs/c2tf_plus/bprna_c2tf_wo_convex_gate_s42.yaml", "best", False, False),
+    ("bprna_c2tf_wo_convex_gate_s73", "configs/c2tf_plus/bprna_c2tf_wo_convex_gate_s73.yaml", "best", False, False),
+    ("c2tf_plus_bprna_s42", "configs/c2tf_plus/c2tf_plus_bprna_s42.yaml", "best", True, False),
+    ("c2tf_plus_bprna_s73", "configs/c2tf_plus/c2tf_plus_bprna_s73.yaml", "best", True, False),
+    # Polar ArchiveII folds (C2TF+ validation & 3-seed completion)
+    ("c2tf_plus_arch_telomerase_s17", "configs/c2tf_plus/c2tf_plus_arch_telomerase_s17.yaml", "soup", True, True),
+    ("c2tf_plus_arch_tmRNA_s17", "configs/c2tf_plus/c2tf_plus_arch_tmRNA_s17.yaml", "soup", True, True),
+    ("c2tf_arch_telomerase_s42", "configs/c2tf_plus/c2tf_arch_telomerase_s42.yaml", "soup", True, False),
+    ("c2tf_arch_telomerase_s73", "configs/c2tf_plus/c2tf_arch_telomerase_s73.yaml", "soup", True, False),
+    ("c2tf_arch_tmRNA_s42", "configs/c2tf_plus/c2tf_arch_tmRNA_s42.yaml", "soup", True, False),
+    ("c2tf_arch_tmRNA_s73", "configs/c2tf_plus/c2tf_arch_tmRNA_s73.yaml", "soup", True, False),
+    ("c2tf_arch_telomerase_wo_convex_gate_s42", "configs/c2tf_plus/c2tf_arch_telomerase_wo_convex_gate_s42.yaml", "soup", True, False),
+    ("c2tf_arch_telomerase_wo_convex_gate_s73", "configs/c2tf_plus/c2tf_arch_telomerase_wo_convex_gate_s73.yaml", "soup", True, False),
 ]
 
 
