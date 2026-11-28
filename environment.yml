@@ -1,0 +1,15 @@
+name: c2tf-rna
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - numpy>=1.26
+  - scipy>=1.13
+  - pyyaml>=6.0
+  - matplotlib>=3.10
+  - pytest>=8.0
+  - viennarna>=2.6
+  - pip
+  - pip:
+      - torch>=2.6
+      - einops>=0.8

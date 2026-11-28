@@ -1,0 +1,39 @@
+# Byte-compiled / Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.pytest_work/
+
+# Data, thermo caches, weights, runs, outputs (never commit large binaries)
+data/
+weights/
+runs/
+runs_*/
+checkpoints/
+outputs/
+*.pt
+*.pth
+*.safetensors
+*.ckpt
+*.npz
+*.jsonl
+*.jsonl.gz
+*.tar.gz
+*.zip
+
+# LaTeX build artifacts (keep final C2TF_ICML2027_Paper.pdf & .tex)
+paper/main.pdf
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.log
+paper/*.out
+paper/*.fls
+paper/*.fdb_latexmk
+paper/*.synctex.gz
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/

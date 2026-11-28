@@ -1,0 +1,380 @@
+\documentclass[10pt,twocolumn]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{microtype}
+\usepackage[margin=0.72in,columnsep=0.24in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{graphicx}
+\usepackage[table]{xcolor}
+\usepackage{hyperref}
+\usepackage[round]{natbib}
+\usepackage{enumitem}
+\usepackage{caption}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!55!black,
+    citecolor=blue!55!black,
+    urlcolor=red!55!black
+}
+
+\newtheorem{proposition}{Proposition}
+\newtheorem{remark}{Remark}
+
+\captionsetup{font=small,labelfont=bf}
+\setlength{\textfloatsep}{10pt plus 2pt minus 2pt}
+\setlength{\dbltextfloatsep}{10pt plus 2pt minus 2pt}
+
+\title{\textbf{Beyond Negative-Logit Suppression: Calibrated Convex Thermodynamic Gating for Out-of-Distribution and Pseudoknot-Aware RNA Secondary Structure Prediction}}
+
+\author{
+  Junxuan Liu \\
+  Code \& Reproducibility Repository: \url{https://github.com/JLiu-byte02/C2TF}
+}
+\date{ICML 2027 Working Manuscript (End-to-End Evaluation Release)}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+While 650M-parameter RNA language models such as RiNALMo achieve state-of-the-art secondary structure accuracy on familiar RNA families, we uncover a striking \textbf{out-of-distribution (OOD) inversion} on unseen families and clan-disjoint benchmarks: on full-cohort \texttt{bpRNA-new} ($n=5{,}401$) and strict clan-disjoint \texttt{RFC-CD} ($n=110$), standalone RiNALMo drops to \texttt{0.3996} and \texttt{0.5843} exact base-pair F1, trailing parameter-free ViennaRNA Centroid (\texttt{0.6302} and \texttt{0.7044}) by \texttt{23.06} and \texttt{12.01} percentage points (pp); on ArchiveII \texttt{Telomerase} ($n=35$), RiNALMo collapses to \texttt{0.1173} vs.\ \texttt{0.4893} for Centroid. Through controlled logit-perturbation stress tests and spatial diagnostics, we trace OOD failure in additive physics-neural hybrids to two mechanisms: (1) \textbf{Negative-Logit Suppression}, where strongly negative OOD backbone logits ($S^{(0)}_{ij} \ll 0$) overwhelm bounded additive residuals even when thermodynamic base-pairing probabilities $B_{ij} \to 1$; and (2) \textbf{Length-Shift Distortion}, where normalizing pair distance as $|i-j|/(L-1)$ shifts local structural motif encodings across sequence lengths. We introduce \textbf{Calibrated Convex Thermodynamic Fusion (C2TF)}, combining an uncertainty-aware convex logit bypass $S_{ij} = (1 - G_{ij})\operatorname{clip}(S^{(0)}_{ij}) + G_{ij}(\alpha\operatorname{logit}(B_{ij}) + \beta) + R_{ij}$ with learnable temperature calibration $(\alpha,\beta)$, prior-exposure regularization (\texttt{S0-Dropout}) paired with late-epoch \textbf{Weight Soup} averaging, and scale-invariant logarithmic distance (\texttt{log\_distance}) plus marginal pairing-entropy (\texttt{bpp\_entropy}) features. Evaluated across \textbf{20 end-to-end 650M gradual-unfreezing runs} (\texttt{seed=17}) spanning \texttt{ArchiveII} ($n=3{,}865$), \texttt{bpRNA TS0} ($n=1{,}305$), full \texttt{bpRNA-new} ($n=5{,}401$), and \texttt{RFC-CD} ($n=110$), C2TF Weight Soup achieves \texttt{0.7156} on \texttt{TS0} (\texttt{+1.85 pp} over RiNALMo, \texttt{+16.54 pp} over MXfold2), \texttt{0.5604} on \texttt{bpRNA-new} (\texttt{+16.08 pp} over RiNALMo, \texttt{+2.39 pp} over end-to-end additive fusion, $p_{\mathrm{Holm}} = 4.63\times 10^{-30}$, and \texttt{+13.21 pp} over a matched-parameter Zero-BPP control), \texttt{0.6857} on \texttt{RFC-CD} (surpassing MXfold2 at \texttt{0.6828}), and \texttt{0.7201} 9-fold macro F1 on \texttt{ArchiveII} (outperforming RiNALMo \texttt{0.7059} and MXfold2 \texttt{0.7057}, while lifting \texttt{Telomerase} by \texttt{+27.50 pp} over RiNALMo and \texttt{+10.38 pp} over additive fusion). Under severe negative-logit suppression ($\Delta S_0 = -8.0$), additive hybrids collapse to \texttt{0.0284} (\texttt{bpRNA-new}) and \texttt{0.0000} (\texttt{Telomerase}), whereas C2TF maintains \texttt{0.5817} and \texttt{0.4653}, yields best neural calibration (\texttt{ECE=0.0034}, \texttt{AUPRC=0.5354} on \texttt{bpRNA-new}), and retains \texttt{98.92\%} non-nested pseudoknot predictions on \texttt{tmRNA}. Code, configurations, tables, figures, and open limitations are released at \url{https://github.com/JLiu-byte02/C2TF}.
+\end{abstract}
+
+\section{Introduction}
+Accurate prediction of RNA secondary structure---including canonical stems, long-range interactions, and non-nested pseudoknots---is foundational to understanding non-coding RNA function, viral replication, and RNA therapeutics \citep{danaee2018bprna,sato2021mxfold2}. Classical dynamic programming solvers such as ViennaRNA \citep{lorenz2011viennarna} minimize Turner nearest-neighbor free energies \citep{mathews1999expanded} and generalize reliably across unseen sequence families without learned homology bias, yet cannot represent non-nested pseudoknots in exact $O(L^3)$ folding and miss evolutionary tertiary constraints captured from sequence databases. Conversely, deep neural predictors and 650M-parameter RNA foundation models such as RiNALMo \citep{penic2025rinalmo} deliver exceptional accuracy on familiar RNA clans, but notoriously degrade when evaluated under strict family-disjoint protocols \citep{szikszai2022deep}.
+
+Evaluating 650M-parameter RiNALMo, hybrid thermodynamic-neural MXfold2 \citep{sato2021mxfold2}, and five ViennaRNA variants side-by-side under a unified, zero-leakage protocol across \textbf{10,681 RNA sequences} (\texttt{ArchiveII} $n=3{,}865$, \texttt{bpRNA TS0} $n=1{,}305$, full \texttt{bpRNA-new} $n=5{,}401$, and strict clan-disjoint \texttt{RFC-CD} $n=110$) exposes a stark \textbf{out-of-distribution (OOD) inversion}. On in-distribution \texttt{bpRNA TS0}, RiNALMo attains \texttt{0.6971} exact F1 vs.\ \texttt{0.5091} for ViennaRNA Centroid (\texttt{+18.80 pp}). Yet on full unseen-family \texttt{bpRNA-new}, RiNALMo drops \texttt{-29.75 pp} to \texttt{0.3996}, trailing parameter-free Centroid (\texttt{0.6302}) by \texttt{23.06 pp}; on \texttt{RFC-CD}, it trails Centroid by \texttt{12.01 pp} (\texttt{0.5843} vs.\ \texttt{0.7044}); and on holdout ArchiveII \texttt{Telomerase}, it falls to \texttt{0.1173} vs.\ \texttt{0.4893}.
+
+Naively integrating ViennaRNA base-pairing probabilities (BPPs) into a 2D ResNet head via additive logit correction ($S_{ij} = S^{(0)}_{ij} + R_{ij}$) improves over pure sequence models, yet fails to resolve OOD collapse in two principled ways. First, under \textbf{Negative-Logit Suppression}, an uncertain or overconfident language-model backbone emits strongly negative OOD logits ($S^{(0)}_{ij} \ll 0$) that overwhelm bounded residual corrections $|R_{ij}| \le M_{\mathrm{res}}$ even when thermodynamic partition-function priors assign $B_{ij} \to 1$. Second, under \textbf{Length-Shift Spatial Distortion}, standard relative pair distances $d^{\mathrm{rel}}_{ij} = |i-j|/\max(L-1,1)$ rescale identical local helices inversely with total sequence length $L$, corrupting 2D convolutional filters when training and test families differ in length.
+
+We propose \textbf{Calibrated Convex Thermodynamic Fusion (C2TF)}, an end-to-end architecture and training recipe that unifies neural language representations, temperature-calibrated thermodynamic partition priors, and pseudoknot-capable greedy decoding:
+\begin{itemize}[leftmargin=12pt,itemsep=2pt,topsep=3pt]
+    \item \textbf{Calibrated Convex Thermodynamic Gate}: We replace additive fusion with a bounded convex combination between clipped backbone logits $\operatorname{clip}(S^{(0)}_{ij}, -C, C)$ and learnably calibrated thermodynamic log-odds $\alpha \operatorname{logit}(B_{ij}) + \beta$, steered by a 7-channel uncertainty-aware spatial gate $G_{ij} \in (0, 1)$ plus a 2D ResNet structural refinement residual $R_{ij}$.
+    \item \textbf{Prior-Exposure Regularization + Weight Soup Synergy}: During training, \texttt{S0-Dropout} stochastically shifts and attenuates $S^{(0)}$ to simulate OOD negative-logit suppression so $G_{ij}$ learns dynamic physical takeover, while uniform \textbf{Weight Soup} averaging \citep{wortsman2022model} over the final fully-unfrozen epochs (\texttt{13--15}) eliminates trajectory variance induced by stochastic prior masking at zero extra inference cost.
+    \item \textbf{Scale-Invariant Spatial \& Uncertainty Features}: Bounded logarithmic separation \texttt{log\_distance} preserves identical numerical encoding for local stem-loop motifs across arbitrary sequence lengths, complemented by symmetric marginal partition entropy \texttt{bpp\_entropy} and canonical pair eligibility masks.
+\end{itemize}
+
+Across \textbf{20 full 650M end-to-end runs} (\texttt{seed=17}) strictly validated with zero test leakage, C2TF advances neural state-of-the-art accuracy on \texttt{TS0} (\texttt{0.7156}), \texttt{bpRNA-new} (\texttt{0.5604}), \texttt{RFC-CD} (\texttt{0.6857}, surpassing MXfold2), and 9-fold \texttt{ArchiveII} (\texttt{0.7201} family macro), eliminates negative-logit collapse under $\Delta S_0=-8.0$, improves probability calibration and AUPRC, and preserves \texttt{98.92\%} non-nested pseudoknot predictions on \texttt{tmRNA}. We also transparently document open limitations---including single-seed evaluation, residual gaps to pure thermodynamics on ultra-low-homology short hairpins, and the precision-recall trade-off on high-homology ArchiveII folds---alongside a concrete supplementary experimental roadmap.
+
+\section{Related Work}
+\paragraph{Thermodynamic Folding Solvers.}
+Classical secondary structure prediction maximizes Turner nearest-neighbor energy stability via dynamic programming \citep{mathews1999expanded,lorenz2011viennarna}, offering Minimum Free Energy (MFE), Maximum Expected Accuracy (MEA), and Centroid structures from McCaskill partition-function BPPs. Linear-time beam approximations such as LinearFold \citep{huang2019linearfold} and LinearPartition \citep{zhang2020linearpartition} accelerate long-sequence inference. Because exact partition DP enforces planar nesting, thermodynamic solvers exhibit zero cross-family homology overfitting but inherently assign \texttt{0\%} non-nested crossing pairs.
+
+\paragraph{Deep Learning \& Hybrid Folding.}
+Supervised architectures including SPOT-RNA \citep{singh2019spotrna}, E2Efold \citep{chen2020e2efold}, UFold \citep{fu2022ufold}, and sincFold \citep{bugnon2024sincfold} predict 2D contact maps with high in-distribution precision, yet \citet{szikszai2022deep} showed sharp accuracy drops on unseen RNA families. MXfold2 \citep{sato2021mxfold2} integrates deep folding scores with thermodynamic Turner energy regularization inside a nested DP decoder, improving OOD robustness at the cost of excluding pseudoknots.
+
+\paragraph{RNA Foundation Models \& Model Soups.}
+Self-supervised RNA language models such as RNA-FM \citep{chen2022rnafm} and 650M-parameter RiNALMo \citep{penic2025rinalmo} transfer evolutionary co-variation representations across downstream tasks. However, as our experiments confirm, naive 2D structural heads remain vulnerable to OOD inversion and miscalibration \citep{guo2017calibration}. Weight Soup \citep{wortsman2022model} averages fine-tuned checkpoints along low-loss basins to improve OOD accuracy and calibration without inference overhead---a property we show pairs synergistically with stochastic prior-exposure regularization.
+
+\section{Theoretical Motivation}
+Let $x = (x_1, \dots, x_L) \in \{\mathrm{A,C,G,U}\}^L$ denote an RNA sequence of length $L$, and let $\mathcal{E}(x) = \{(i,j) : 1 \le i < j \le L,\, j-i \ge 4,\, (x_i,x_j) \in \mathcal{V}\}$ be canonical Watson--Crick and wobble candidate pairs with $\mathcal{V}=\{\mathrm{AU,UA,GC,CG,GU,UG}\}$. Ground truth $Y \in \{0,1\}^{L\times L}$ is symmetric with at most one partner per nucleotide, permitting crossing pseudoknots ($i < k < j < l$). Given backbone sequence embeddings $H = [h_1, \dots, h_L] \in \mathbb{R}^{L \times 1280}$, an outer-product concatenation base head emits base pair logits $S^{(0)}_{ij} = S^{(0)}_{ji}$. ViennaRNA yields a symmetric partition-function BPP matrix $B \in [0,1]^{L \times L}$.
+
+\begin{proposition}[Negative-Logit Collapse of Bounded Additive/Residual Fusion and Convex Bypass Recovery]
+\label{prop:collapse}
+Consider an additive fusion head $S^{\mathrm{add}}_{ij} = S^{(0)}_{ij} + R_{ij}$ or residual-gated head $S^{\mathrm{res}}_{ij} = S^{(0)}_{ij} + G_{ij} R_{ij}$ whose 2D convolutional residual satisfies weight-boundedness $|R_{ij}| \le M_{\mathrm{res}} < \infty$. For any decoding threshold $\tau \in (0,1)$, if an out-of-distribution sequence incurs negative backbone suppression
+\begin{equation}
+    S^{(0)}_{ij} < -M_{\mathrm{res}} + \operatorname{logit}(\tau),
+\end{equation}
+then both $S^{\mathrm{add}}_{ij} < \operatorname{logit}(\tau)$ and $S^{\mathrm{res}}_{ij} < \operatorname{logit}(\tau)$ hold regardless of thermodynamic support $B_{ij} \to 1$, inducing mandatory false-negative recall collapse. In contrast, under the convex thermodynamic bypass
+\begin{equation}
+    S^{\mathrm{C2TF}}_{ij} = (1 - G_{ij})\,\operatorname{clip}\!\big(S^{(0)}_{ij}, -C, C\big) + G_{ij}\,L^{\mathrm{bpp}}_{ij} + R_{ij},
+    \label{eq:c2tf}
+\end{equation}
+with $L^{\mathrm{bpp}}_{ij} = \alpha \operatorname{logit}(\operatorname{clip}(B_{ij},\epsilon,1-\epsilon)) + \beta$ ($\alpha>0$) and $G_{ij} \in (0,1)$, whenever $G_{ij} > \frac{C + M_{\mathrm{res}} + \operatorname{logit}(\tau)}{C + L^{\mathrm{bpp}}_{ij}}$ and $L^{\mathrm{bpp}}_{ij} > M_{\mathrm{res}} + \operatorname{logit}(\tau)$, the fused logit strictly exceeds $\operatorname{logit}(\tau)$ independently of arbitrarily negative $S^{(0)}_{ij} \to -\infty$.
+\end{proposition}
+
+\begin{proof}
+Since $G_{ij} \in (0,1)$ and $|R_{ij}| \le M_{\mathrm{res}}$, both $S^{\mathrm{add}}_{ij}$ and $S^{\mathrm{res}}_{ij}$ are upper-bounded by $S^{(0)}_{ij} + M_{\mathrm{res}} < \operatorname{logit}(\tau)$, so $\sigma(S^{\mathrm{add}}_{ij}), \sigma(S^{\mathrm{res}}_{ij}) < \tau$. For Eq.~\eqref{eq:c2tf}, $\operatorname{clip}(S^{(0)}_{ij}, -C, C) \ge -C$ and $R_{ij} \ge -M_{\mathrm{res}}$, yielding
+\begin{align*}
+S^{\mathrm{C2TF}}_{ij} &\ge -(1 - G_{ij})C + G_{ij} L^{\mathrm{bpp}}_{ij} - M_{\mathrm{res}} \\
+&= G_{ij}(C + L^{\mathrm{bpp}}_{ij}) - C - M_{\mathrm{res}}.
+\end{align*}
+Rearranging $G_{ij}(C + L^{\mathrm{bpp}}_{ij}) - C - M_{\mathrm{res}} > \operatorname{logit}(\tau)$ directly gives the recovery threshold on $G_{ij} \in (0,1)$ whenever $L^{\mathrm{bpp}}_{ij} > M_{\mathrm{res}} + \operatorname{logit}(\tau)$.
+\end{proof}
+
+\begin{proposition}[Cross-Length Spatial Distortion of Relative Distance vs.\ Logarithmic Invariance]
+\label{prop:logdist}
+Let $d^{\mathrm{rel}}_{ij}(L) = \frac{|i-j|}{\max(L-1,1)}$ be the standard normalized pair separation. For a fixed local hairpin motif of genomic separation $\delta = |i-j|$ appearing in two sequences of lengths $L_1 \ne L_2$, its input coordinate scales by $d^{\mathrm{rel}}(L_2)/d^{\mathrm{rel}}(L_1) = (L_1-1)/(L_2-1)$ (e.g., a $5\times$ contraction from $L_1=80$ to $L_2=400$). Conversely, bounded logarithmic separation
+\begin{equation}
+    d^{\mathrm{log}}_{ij} = \min\!\left(\frac{\log(1 + |i - j|)}{\log(512)},\; 1.5\right)
+    \label{eq:logdist}
+\end{equation}
+is strictly independent of sequence length $L$ for all separations $|i-j| \le L-1$.
+\end{proposition}
+
+\section{Calibrated Convex Thermodynamic Fusion}
+\subsection{Architecture and Uncertainty-Aware Gating}
+\texttt{C2TF} builds upon the 650M-parameter 33-layer RiNALMo-Giga encoder ($d=1280$). Pairwise embeddings $[h_i; h_j] \in \mathbb{R}^{2560}$ are projected by the base head (2D ResNet with 2 blocks of 64 channels) into symmetric base logits $S^{(0)}$. Alongside $B_{ij}$ and $d^{\mathrm{log}}_{ij}$, we compute a symmetric marginal Shannon entropy channel capturing thermodynamic conformational ambiguity:
+\begin{equation}
+    H_i = -\frac{\sum_{k \ne i} B_{ik}\log(B_{ik} + \eta)}{\log(\max(L,2))}, \qquad H^{\mathrm{bpp}}_{ij} = \frac{H_i + H_j}{2},
+\end{equation}
+together with the candidate validity mask $M^{\mathrm{cand}}_{ij} = \mathbf{1}[(i,j) \in \mathcal{E}(x)]$.
+
+\paragraph{Temperature-Calibrated Prior \& 7-Channel Spatial Gate.}
+To align thermodynamic partition log-odds scale with the neural logit space during end-to-end optimization, we introduce learnable scalar temperature and bias parameters $(\alpha, \beta)$ initialized at $(1.0, 0.0)$ inside \texttt{Wide2DHead}:
+\begin{equation}
+    L^{\mathrm{bpp}}_{ij} = \alpha \cdot \operatorname{logit}\!\big(\operatorname{clip}(B_{ij}, 10^{-4}, 1 - 10^{-4})\big) + \beta.
+\end{equation}
+A lightweight two-layer $3\times 3$ spatial convolutional gate $\phi_{\mathrm{gate}}$ takes seven uncertainty-and-disagreement channels:
+\begin{equation}
+\begin{aligned}
+    Z^{\mathrm{gate}}_{ij} = \Big[&\tfrac{1}{10}\operatorname{clip}(S^{(0)}_{ij}, -12, 12),\; B_{ij},\; H^{\mathrm{bpp}}_{ij},\; p_{s0}, \\
+    &\tfrac{1}{10}L^{\mathrm{bpp}}_{ij},\; |p_{s0}-B_{ij}|,\; 4p_{s0}(1-p_{s0})\Big],
+\end{aligned}
+\end{equation}
+where $p_{s0} = \sigma(\operatorname{clip}(S^{(0)}_{ij}, -12, 12))$ and $4p_{s0}(1-p_{s0})$ measures binary neural uncertainty. We symmetrize $G = \frac{1}{2}(\sigma(\phi_{\mathrm{gate}}(Z^{\mathrm{gate}})) + \sigma(\phi_{\mathrm{gate}}(Z^{\mathrm{gate}}))^\top)$ with output bias initialized to $-1.5$ so initial gate reliance starts smoothly near $\sigma(-1.5) \approx 0.182$. Simultaneously, a 4-block 64-channel 2D ResNet refinement branch processes $[S^{(0)}/10, B, H^{\mathrm{bpp}}, d^{\mathrm{log}}, M^{\mathrm{cand}}]$ with zero-initialized output convolution to emit $R_{ij}$ in Eq.~\eqref{eq:c2tf}.
+
+\subsection{Prior-Exposure Regularization (\texttt{S0-Dropout}) + Weight Soup}
+On training families, 650M representations quickly match reference pairings, tempting $\phi_{\mathrm{gate}}$ to collapse to $G_{ij} \approx 0$. To cultivate OOD prior takeover without sacrificing clean structural refinement, we apply \texttt{S0-Dropout} with probability $p_{\mathrm{drop}} = 0.35$ per training step: when triggered, $S^{(0)}$ is attenuated by $\lambda \sim \mathcal{U}(0.3, 0.8)$ and shifted negatively by $\delta \sim \mathcal{U}(-4.5, -1.5)$, simulating OOD negative-logit suppression while supervising only final logits $S^{\mathrm{C2TF}}$ via upper-triangle Binary Cross-Entropy loss. Crucially, stochastic prior masking introduces variance across late fine-tuning checkpoints; we therefore apply uniform \textbf{Weight Soup} averaging across the final three fully-unfrozen epochs (\texttt{13, 14, 15}) and lock decoding thresholds strictly on validation splits.
+
+\subsection{Training Protocol \& Pseudoknot-Capable Decoding}
+All 20 650M models use a unified 15-epoch gradual-unfreezing schedule (epochs \texttt{1--3}: backbone frozen; \texttt{4--6}: last 3 layers; \texttt{7--9}: last 6; \texttt{10--12}: last 9; \texttt{13--15}: last 12), Adam ($\mathrm{lr}_{\mathrm{head}}=10^{-4}$ linearly decayed to $10^{-5}$ over 7,000 steps; newly unfrozen backbone layers at $10^{-5}$), gradient clipping $1.0$, BF16 mixed precision, deterministic PyTorch native SDPA (\texttt{flash\_attn=false}) to eliminate cross-kernel numerical drift, and unified random seed \texttt{seed=17}. Inference retains canonical candidate pairs passing validation-locked thresholds via non-nested greedy matching (\texttt{Greedy}), optionally pruning lonely isolated pairs (\texttt{Greedy+noLP}) or comparing against exact planar Nussinov DP (\texttt{Exact DP}).
+
+\section{Experiments}
+\subsection{Benchmarks, Metrics, and Published Baselines}
+We evaluate across four non-redundant benchmarks totaling \textbf{10,681 test RNAs}:
+\begin{enumerate}[leftmargin=12pt,itemsep=1pt,topsep=2pt]
+    \item \textbf{ArchiveII 9-Fold Leave-One-Family-Out} \citep{sloma2016archiveii,szikszai2022deep}: 9 holdout folds (\texttt{5S}, \texttt{SRP}, \texttt{RNase P}, \texttt{tRNA}, \texttt{Telomerase}, \texttt{tmRNA}, \texttt{16S}, \texttt{23S}, \texttt{Group I intron}; $n=3{,}865$), trained and validation-tuned strictly without seeing the held-out family.
+    \item \textbf{bpRNA TS0} \citep{danaee2018bprna}: Standard in-distribution split ($n=1{,}305$) trained on \texttt{TR0} ($10{,}814$) and validation-locked on \texttt{VL0} ($1{,}300$).
+    \item \textbf{bpRNA-new} \citep{sato2021mxfold2}: Full unseen-family OOD benchmark ($n=5{,}401$) disjoint from \texttt{TR0} families.
+    \item \textbf{RFC-CD} (Rfam Clan-Disjoint, $n=110$): Strict clan-disjoint benchmark with precomputed true ViennaRNA BPPs.
+\end{enumerate}
+Published baselines comprise \textbf{ViennaRNA 2.0} (MFE, MEA, Centroid, BPP-Greedy, BPP-noLP; \citealt{lorenz2011viennarna}), \textbf{MXfold2} \citep{sato2021mxfold2}, and \textbf{RiNALMo 650M} (both the published official outer-product head and a same-backbone \texttt{Wide2D Seq-Only} control; \citealt{penic2025rinalmo}). We report Exact F1, Flexible ($\pm 1\text{ nt}$ shift) F1, Precision/Recall, 15-bin Expected Calibration Error (ECE), Brier score, AUPRC, and 10,000-iteration paired bootstrap 95\% confidence intervals with two-sided Wilcoxon and Holm--Bonferroni $p$-values.
+
+\subsection{Main Results Across All Four Benchmarks}
+
+\begin{table*}[t]
+\centering
+\caption{Full-cohort comparison across ArchiveII 9-fold ($n=3{,}865$), bpRNA TS0 ($n=1{,}305$), full bpRNA-new ($n=5{,}401$), and strict clan-disjoint RFC-CD ($n=110$). Only published baselines and C2TF variants (\texttt{seed=17}) are shown. Best neural results per column in \textbf{bold}; best overall including pure physics \underline{underlined}.}
+\label{tab:multi_bench}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccccccccc}
+\toprule
+\multirow{2}{*}{\textbf{Model / Published Baseline}} & \multicolumn{2}{c}{\textbf{ArchiveII (9-Fold, $n=3{,}865$)}} & \multicolumn{3}{c}{\textbf{bpRNA TS0 (ID, $n=1{,}305$)}} & \multicolumn{3}{c}{\textbf{bpRNA-new (OOD, $n=5{,}401$)}} & \multicolumn{3}{c}{\textbf{RFC-CD (Clan-OOD, $n=110$)}} \\
+\cmidrule(lr){2-3} \cmidrule(lr){4-6} \cmidrule(lr){7-9} \cmidrule(lr){10-12}
+ & Exact F1 & Flex F1 & Exact F1 & Flex F1 & P / R & Exact F1 & Flex F1 & P / R & Exact F1 & Flex F1 & P / R \\
+\midrule
+ViennaRNA MFE & 0.5625 & 0.5933 & 0.4915 & 0.5455 & .449/.577 & 0.6166 & 0.6350 & .552/.720 & \underline{0.7233} & \underline{0.7555} & .662/.814 \\
+ViennaRNA MEA & 0.5791 & 0.6107 & 0.5035 & 0.5578 & .466/.582 & 0.6254 & 0.6436 & .568/.718 & 0.7136 & 0.7455 & .660/.795 \\
+ViennaRNA Centroid & 0.5867 & 0.6146 & 0.5091 & 0.5610 & .488/.569 & 0.6302 & 0.6463 & .593/.700 & 0.7044 & 0.7340 & .660/.776 \\
+ViennaRNA BPP-Greedy & 0.5710 & 0.6030 & 0.4930 & 0.5490 & .440/.595 & 0.6094 & 0.6280 & .532/.738 & 0.7019 & 0.7344 & .629/.808 \\
+ViennaRNA BPP-noLP & 0.5758 & 0.6066 & 0.4974 & 0.5516 & .450/.591 & 0.6167 & 0.6344 & .546/.732 & 0.6980 & 0.7288 & .632/.793 \\
+MXfold2 (MixC) & 0.7057 & 0.7364 & 0.5502 & 0.6055 & .517/.626 & \underline{0.6328} & \underline{0.6508} & .580/.718 & 0.6828 & 0.7190 & .627/.763 \\
+\midrule
+RiNALMo 650M Official-Head & 0.7059 & --- & 0.6971 & 0.7551 & .722/.689 & 0.3996 & 0.4181 & .462/.373 & 0.5843 & 0.5989 & .625/.566 \\
+RiNALMo 650M + Wide2D (Seq-Only) & --- & --- & 0.6967 & 0.7534 & .724/.688 & 0.4370 & 0.4537 & .494/.415 & 0.5890 & 0.6127 & .625/.572 \\
+C2TF 650M Single-Best (Ours) & 0.7093 & 0.7299 & 0.7079 & 0.7701 & .726/.707 & 0.5263 & 0.5468 & .563/.523 & 0.6458 & 0.6696 & .660/.651 \\
+\textbf{C2TF 650M Weight Soup (Ours)} & \underline{\textbf{0.7201}} & \underline{\textbf{0.7400}} & \underline{\textbf{0.7156}} & \underline{\textbf{0.7796}} & .726/.720 & \textbf{0.5604} & \textbf{0.5812} & .576/.574 & \textbf{0.6857} & \textbf{0.7102} & .684/.705 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{../results/figures/fig1_c2tf_archiveii_benchmark.png}
+\caption{(a) ArchiveII 9-fold leave-one-family-out exact F1 ($n=3{,}865$) comparing C2TF 650M Weight Soup against ViennaRNA Centroid, MXfold2, and published RiNALMo. (b) Paired bootstrap 95\% CIs vs.\ MXfold2 and family differences vs.\ RiNALMo Official.}
+\label{fig:arch9}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{../results/figures/fig2_c2tf_multi_benchmark_and_ablations.png}
+\caption{(a) Full-cohort Exact F1 across all four benchmarks vs.\ published baselines. (b) Controlled 650M end-to-end ablations on \texttt{bpRNA-new} ($n=5{,}401$) and \texttt{RFC-CD} ($n=110$) trained under identical \texttt{TR0 -> VL0} gradual unfreezing (\texttt{seed=17}).}
+\label{fig:multibench}
+\end{figure*}
+
+\paragraph{ArchiveII 9-Fold Cross-Family Generalization.}
+Table~\ref{tab:arch_9fold} and Figure~\ref{fig:arch9} summarize the nine leave-one-family-out 650M runs. C2TF Weight Soup attains \textbf{\texttt{0.7201}} family-macro Exact F1 (\texttt{0.7400} Flexible F1, \texttt{0.7801} pooled 3,865-RNA Exact F1), outperforming published RiNALMo (\texttt{0.7059}, \texttt{+1.43 pp}), MXfold2 (\texttt{0.7057}, \texttt{+1.44 pp} macro; \texttt{+2.91 pp} pooled with 95\% CI \texttt{[+2.40, +3.41]}, $p_{\mathrm{Holm}} = 3.78\times 10^{-36}$), and ViennaRNA Centroid (\texttt{0.5867}, \texttt{+13.34 pp} macro; \texttt{+18.21 pp} pooled). On extreme OOD \texttt{Telomerase} ($n=35$), where RiNALMo falls to \texttt{0.1173}, C2TF recovers to \texttt{0.3923} (\texttt{+27.50 pp}), while also exceeding RiNALMo on \texttt{SRP} (\texttt{0.6841} vs.\ \texttt{0.6691}) and \texttt{23S} (\texttt{0.8600} vs.\ \texttt{0.8383}).
+
+\begin{table*}[t]
+\centering
+\caption{ArchiveII 9-fold leave-one-family-out Exact F1 (\texttt{seed=17}). Learned prior parameters $(\alpha, \beta)$ remain tightly calibrated across all 9 folds. C2TF Weight Soup leads all published methods in 9-fold macro F1.}
+\label{tab:arch_9fold}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrrrrrrrrccr}
+\toprule
+\textbf{Family} & \textbf{$n$} & \textbf{Vienna MFE} & \textbf{Vienna Cent} & \textbf{MXfold2} & \textbf{RiNALMo Off.} & \textbf{C2TF Best} & \textbf{C2TF Soup} & \textbf{Flex F1} & \textbf{Thr / ($\alpha, \beta$)} & \textbf{$\Delta$ vs.\ MXfold2 (95\% CI)} & \textbf{$\Delta$ vs.\ RiNALMo} \\
+\midrule
+5S & 1,283 & 0.6137 & 0.6374 & 0.7869 & \textbf{0.8772} & 0.8257 & 0.8483 & 0.8625 & 0.19 / (1.009, +0.029) & +6.14 [+5.34, +6.93] & -2.89 \\
+SRP & 918 & 0.5930 & 0.5969 & \textbf{0.7166} & 0.6691 & 0.6947 & 0.6841 & 0.7267 & 0.20 / (1.037, +0.048) & -3.25 [-4.51, -2.01] & +1.50 \\
+RNase P & 454 & 0.5274 & 0.5757 & 0.6540 & \textbf{0.7833} & 0.7461 & 0.7534 & 0.7701 & 0.20 / (1.016, +0.026) & +9.94 [+8.79, +11.06] & -2.99 \\
+tRNA & 557 & 0.6774 & 0.6706 & 0.9281 & \textbf{0.9303} & 0.9141 & 0.9190 & 0.9218 & 0.27 / (1.012, +0.043) & -0.90 [-1.88, +0.08] & -1.13 \\
+Telomerase & 35 & 0.4649 & 0.4893 & \textbf{0.5154} & 0.1173 & 0.3599 & 0.3923 & 0.4161 & 0.24 / (1.020, -0.002) & -12.31 [-17.75, -7.11] & \textbf{+27.50} \\
+tmRNA & 462 & 0.4188 & 0.4381 & 0.6507 & \textbf{0.7680} & 0.6845 & 0.7045 & 0.7354 & 0.22 / (1.016, +0.030) & +5.38 [+3.95, +6.82] & -6.35 \\
+16S & 67 & 0.5341 & 0.5737 & 0.6669 & \textbf{0.7303} & 0.7023 & 0.7038 & 0.7160 & 0.27 / (1.019, +0.040) & +3.69 [+0.17, +7.44] & -2.65 \\
+23S & 15 & 0.6938 & 0.7315 & 0.8170 & 0.8383 & 0.8457 & \textbf{0.8600} & 0.8730 & 0.26 / (1.022, +0.013) & +4.30 [+1.84, +6.63] & +2.17 \\
+Group I intron & 74 & 0.5397 & 0.5668 & 0.6158 & \textbf{0.6391} & 0.6105 & 0.6158 & 0.6387 & 0.27 / (1.024, +0.002) & +0.01 [-3.52, +3.49] & -2.33 \\
+\midrule
+\textbf{9-Fold Macro} & \textbf{3,865} & 0.5625 & 0.5867 & 0.7057 & 0.7059 & 0.7093 & \textbf{0.7201} & \textbf{0.7400} & --- & \textbf{+1.44} ($p_{\mathrm{pool}}=4.20\text{e-}37$) & \textbf{+1.43} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\paragraph{bpRNA-new and Clan-Disjoint RFC-CD Generalization.}
+Under \texttt{TR0 -> VL0} training (Table~\ref{tab:multi_bench} and Figure~\ref{fig:multibench}a), C2TF Weight Soup sets the strongest deep learning mark across all three evaluation cohorts: \texttt{0.7156} on in-distribution \texttt{TS0} (\texttt{+1.85 pp} over RiNALMo Official, $p_{\mathrm{Holm}} = 8.98\times 10^{-4}$; \texttt{+16.54 pp} over MXfold2), \texttt{0.5604} on full \texttt{bpRNA-new} (\texttt{+16.08 pp} over RiNALMo Official, \texttt{+12.34 pp} over \texttt{Wide2D Seq-Only}, narrowing the OOD gap to ViennaRNA Centroid by \texttt{35.4\%}), and \texttt{0.6857} on strict clan-disjoint \texttt{RFC-CD}, outperforming MXfold2 (\texttt{0.6828}) and exceeding RiNALMo Official by \texttt{+10.14 pp} ($p_{\mathrm{Holm}} = 1.09\times 10^{-4}$).
+
+\subsection{Controlled 650M End-to-End Ablations}
+
+\begin{table*}[t]
+\centering
+\caption{Controlled 650M end-to-end ablation matrix under identical \texttt{TR0 -> VL0} gradual unfreezing (\texttt{seed=17}). $\Delta$ reports \texttt{C2TF Full - Variant} Exact F1 in pp with 10,000-iteration paired bootstrap 95\% CIs and Holm-Bonferroni $p$-values.}
+\label{tab:ablations}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccccccccc}
+\toprule
+\textbf{Variant (\texttt{TR0 -> VL0})} & \textbf{VL0} & \textbf{Thr} & \textbf{$(\alpha,\beta)$} & \textbf{TS0} & \textbf{bpRNA-new} & \textbf{Gain (new, pp)} & \textbf{Holm $p$} & \textbf{RFC-CD} & \textbf{Shift $-8.0$ (new)} & \textbf{AUPRC (new)} \\
+\midrule
+\textbf{C2TF 650M Weight Soup (Full)} & \textbf{0.7767} & 0.12 & 0.995/-0.006 & \textbf{0.7156} & \textbf{0.5604} & Ref & --- & 0.6857 & \textbf{0.5817} & \textbf{0.5354} \\
+w/o Weight Soup (Single-Best) & 0.7697 & 0.10 & 0.995/-0.007 & 0.7079 & 0.5263 & +3.41 [+3.06, +3.77] & 1.76e-92 & 0.6458 & 0.5594 & 0.4954 \\
+w/o S0-Dropout ($p_{\mathrm{drop}}=0.0$) & 0.7668 & 0.12 & 1.033/-0.040 & 0.7136 & 0.5526 & +0.78 [+0.31, +1.25] & 6.31e-09 & 0.6688 & 0.2894 & 0.5033 \\
+w/o ConvexGate (Additive Residual) & 0.7705 & 0.08 & --- & 0.7136 & 0.5366 & +2.39 [+1.90, +2.87] & 1.16e-30 & \textbf{0.6870} & 0.0284 & 0.4913 \\
+w/o LogDist \& Entropy (RelDist+Mask) & 0.7596 & 0.15 & 0.998/-0.010 & 0.7038 & 0.5289 & +3.15 [+2.64, +3.67] & 2.78e-37 & 0.6594 & 0.5650 & 0.4995 \\
+C2TF Zero-BPP (Matched Control) & 0.7457 & 0.16 & 1.032/-0.032 & 0.6880 & 0.4283 & +13.21 [+12.58, +13.84] & 0.00e+00 & 0.5820 & 0.4343 & 0.3579 \\
+\midrule
+RiNALMo 650M + Wide2D (Seq-Only) & --- & 0.13 & --- & 0.6967 & 0.4370 & +12.34 [+11.72, +12.98] & 4.77e-277 & 0.5890 & --- & --- \\
+RiNALMo 650M Official-Head & --- & 0.05 & --- & 0.6971 & 0.3996 & +16.08 [+15.45, +16.73] & 0.00e+00 & 0.5843 & 0.1185 & 0.3104 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+Tables~\ref{tab:ablations} and~\ref{tab:arch_diag} and Figure~\ref{fig:multibench}b dissect every design component on identical 650M architectures:
+\begin{enumerate}[leftmargin=12pt,itemsep=1pt,topsep=2pt]
+    \item \textbf{Matched-Parameter Zero-BPP Control}: Zeroing out thermodynamic channels (\texttt{[bpp, bpp\_entropy]}) while keeping the exact 651.3M parameter head causes sharp drops of \texttt{-2.76 pp} (\texttt{TS0}), \texttt{-13.21 pp} (\texttt{bpRNA-new}), and \texttt{-10.37 pp} (\texttt{RFC-CD}), ruling out extra head capacity as an explanation.
+    \item \textbf{Convex Bypass vs.\ Additive Residual (\texttt{w/o ConvexGate})}: Even with identical \texttt{log\_distance} and \texttt{bpp\_entropy} features, replacing convex gating with additive fusion lowers \texttt{bpRNA-new} by \texttt{-2.39 pp} ($p_{\mathrm{Holm}} = 1.16\times 10^{-30}$) and collapses ArchiveII \texttt{Telomerase} from \texttt{0.3923} down to \texttt{0.2885} (\textbf{\texttt{-10.38 pp}}, $p=8.63\times 10^{-8}$).
+    \item \textbf{Weight Soup + \texttt{S0-Dropout} Synergy}: Averaging the fully unfrozen epochs \texttt{13--15} boosts \texttt{VL0} from \texttt{0.7697} to \texttt{0.7767}, lifting \texttt{bpRNA-new} by \texttt{+3.41 pp} and \texttt{RFC-CD} by \texttt{+3.99 pp} over Single-Best (\texttt{Epoch 11}). Removing \texttt{S0-Dropout} drops clean \texttt{bpRNA-new} by \texttt{-0.78 pp} and causes severe shift vulnerability (\texttt{0.2894} vs.\ \texttt{0.5817} at $\Delta S_0=-8.0$).
+    \item \textbf{\texttt{log\_distance} + \texttt{bpp\_entropy}}: Reverting to linear \texttt{distance} reduces \texttt{bpRNA-new} by \texttt{-3.15 pp} ($p_{\mathrm{Holm}} = 2.78\times 10^{-37}$), \texttt{RFC-CD} by \texttt{-2.63 pp}, \texttt{TS0} by \texttt{-1.18 pp}, and ArchiveII \texttt{tmRNA} by \texttt{-1.55 pp} ($p = 5.48\times 10^{-12}$), while full C2TF boosts long-span pairs ($\ge 100\text{ nt}$ on \texttt{bpRNA-new}) from \texttt{0.3819} (\texttt{w/o LogDist}) and \texttt{0.1997} (RiNALMo Official) up to \texttt{0.4294}.
+\end{enumerate}
+
+\begin{table}[t]
+\centering
+\caption{Controlled ArchiveII 650M diagnostic ablations on \texttt{Telomerase} (OOD, $n=35$), \texttt{tmRNA} (PK, $n=462$), and \texttt{16S} ($n=67$).}
+\label{tab:arch_diag}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{llcccc}
+\toprule
+\textbf{Fold} & \textbf{Variant} & \textbf{ExF1} & \textbf{DP F1} & \textbf{Shift $-8.0$} & \textbf{Wilcoxon $p$} \\
+\midrule
+Telomerase & \textbf{C2TF Full Soup} & \textbf{0.3923} & \textbf{0.3901} & 0.4653 & Ref \\
+Telomerase & w/o ConvexGate & 0.2885 & 0.2876 & \textbf{0.0000} & 8.63e-08 \\
+Telomerase & w/o LogDist\&Ent & 0.4028 & 0.3931 & 0.4657 & 3.10e-01 \\
+\midrule
+tmRNA & C2TF Full Soup & 0.7045 & 0.6171 & \textbf{0.6683} & Ref \\
+tmRNA & w/o ConvexGate & \textbf{0.7189} & 0.6285 & 0.1722 & 7.24e-11 \\
+tmRNA & w/o LogDist\&Ent & 0.6890 & 0.6142 & 0.6669 & 5.48e-12 \\
+\midrule
+16S rRNA & C2TF Full Soup & 0.7038 & 0.7150 & 0.6934 & Ref \\
+16S rRNA & w/o ConvexGate & 0.7048 & 0.7141 & 0.2694 & 6.16e-01 \\
+16S rRNA & w/o LogDist\&Ent & \textbf{0.7211} & 0.7273 & 0.7126 & 1.36e-02 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Negative-Logit Stress Tests, Calibration, and Mechanism Visualization}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{../results/figures/fig5_c2tf_negative_logit_stress.png}
+\caption{(a) 5-point negative-logit suppression test on \texttt{bpRNA-new} ($n=5{,}401$). Additive variants collapse to near zero while C2TF remains stable. (b) Dynamic gate takeover $G_{ij}$ and end-to-end \texttt{Telomerase} survival under suppression.}
+\label{fig:stress}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{../results/figures/fig6_c2tf_calibration_reliability.png}
+\caption{15-bin candidate-pair reliability diagrams across \texttt{TS0}, \texttt{bpRNA-new}, and \texttt{RFC-CD}. C2TF achieves the lowest ECE and highest neural AUPRC across both in-distribution and OOD cohorts.}
+\label{fig:calib}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{../results/figures/fig7_c2tf_gate_case_studies.png}
+\caption{Real end-to-end 650M gate interpretability case studies: (Row A) holdout \texttt{Telomerase} ($L=410$), where gate $G_{ij}$ rescues base-paired helices (\texttt{F1=0.596}) above standalone BPP (\texttt{0.528}) despite suppressed $S^{(0)}$; (Row B) \texttt{tmRNA} ($L=348$), where C2TF recovers non-nested crossing pseudoknots (cyan triangles, \texttt{F1=0.795}) missed by ViennaRNA (\texttt{0.188}).}
+\label{fig:cases}
+\end{figure*}
+
+\paragraph{Stress Robustness \& Calibration.}
+Figures~\ref{fig:stress} and~\ref{fig:calib} validate Proposition~\ref{prop:collapse} empirically. Under $\Delta S_0 = -8.0$, additive \texttt{w/o ConvexGate} collapses from \texttt{0.5366} to \texttt{0.0284} on \texttt{bpRNA-new} and from \texttt{0.2885} to \texttt{0.0000} on \texttt{Telomerase}, whereas C2TF Weight Soup sustains \texttt{0.5817} and \texttt{0.4653} (ArchiveII 9-fold macro remains \texttt{0.7271}). Across probability calibration metrics, C2TF obtains the best ECE and AUPRC among neural models: \texttt{TS0 ECE=0.0010, AUPRC=0.7992}; \texttt{bpRNA-new ECE=0.0034} (\texttt{-41.4\%} vs.\ RiNALMo \texttt{0.0058}), \texttt{AUPRC=0.5354} (\texttt{+22.50 pp} over RiNALMo \texttt{0.3104}); and \texttt{RFC-CD ECE=0.0063, AUPRC=0.7468}. All 10 C2TF runs converge smoothly to $(\alpha,\beta) \in [0.995, 1.037] \times [-0.040, +0.048]$ (Figure~\ref{fig:train}).
+
+\paragraph{Sequence Homology, Pseudoknots, and Case-Study Heatmaps.}
+Stratifying all 6,816 \texttt{TS0 + bpRNA-new + RFC-CD} RNAs by maximum sequence identity against \texttt{TR0} (Figure~\ref{fig:hom_pk}a) shows that C2TF preserves RiNALMo's high-homology superiority (\texttt{0.7865} vs.\ Centroid \texttt{0.5398} at $\ge 0.75$ identity, \texttt{+24.67 pp}), matches Centroid at medium homology (\texttt{0.50--0.75}: \texttt{0.6121} vs.\ \texttt{0.6178}), and lifts unseen low-homology families ($<0.30$: \texttt{0.5245} vs.\ RiNALMo \texttt{0.3221}, \texttt{+20.24 pp}). On pseudoknot-rich \texttt{tmRNA} ($n=462$, Figure~\ref{fig:decoders}b--c), nested ViennaRNA and MXfold2 emit \texttt{0.00\%} non-nested structures, and forcing nested Exact Nussinov DP onto C2TF drops Exact F1 by \texttt{-8.74 pp} (\texttt{0.7045 -> 0.6171}), whereas greedy decoding retains \texttt{98.92\%} non-nested predictions and \texttt{73.50\%} crossing-pair recall (\texttt{0.7089} with \texttt{Greedy+noLP}). Figure~\ref{fig:cases} visualizes this dual behavior directly on holdout \texttt{Telomerase} (\texttt{0.596} vs.\ BPP \texttt{0.528}) and \texttt{tmRNA} (\texttt{0.795} vs.\ BPP \texttt{0.188}).
+
+\begin{figure*}[t]
+\centering
+\begin{minipage}[t]{0.49\textwidth}
+\centering
+\includegraphics[width=\linewidth]{../results/figures/fig3_c2tf_homology_and_span.png}
+\captionof{figure}{(a) Homology stratification vs.\ \texttt{TR0} across 6,816 RNAs. (b) Contact-span stratification on \texttt{bpRNA-new}.}
+\label{fig:hom_pk}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.49\textwidth}
+\centering
+\includegraphics[width=\linewidth]{../results/figures/fig4_c2tf_pseudoknot_and_decoders.png}
+\captionof{figure}{(a) OOD accuracy vs.\ crossing-pair recall Pareto plot, (b) non-nested rate, and (c) decoder comparison.}
+\label{fig:decoders}
+\end{minipage}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.96\textwidth]{../results/figures/fig8_c2tf_training_and_temperature.png}
+\caption{15-epoch gradual-unfreezing (a) training BCE loss, (b) zero-leakage \texttt{VL0} validation F1 trajectories, and (c) learned temperature/bias $(\alpha,\beta)$ across all 9 ArchiveII folds and \texttt{bpRNA}.}
+\label{fig:train}
+\end{figure*}
+
+\section{Limitations and Planned Experimental Roadmap}
+To uphold rigorous scientific transparency, we highlight four concrete limitations currently documented in both this manuscript and our companion repository (\url{https://github.com/JLiu-byte02/C2TF}), along with the supplementary experiments planned prior to final camera-ready submission:
+\begin{enumerate}[leftmargin=12pt,itemsep=2pt,topsep=3pt]
+    \item \textbf{Single-Seed Protocol (\texttt{seed=17})}: Due to the computational cost of training 20 full 650M 15-epoch models, all new runs share \texttt{seed=17}. While sequence-level 10,000-iteration paired bootstrap intervals and Holm--Bonferroni tests rigorously quantify cohort sampling uncertainty, multi-seed replications (\texttt{seed} $\in \{17, 42, 73\}$) on the flagship \texttt{bpRNA} model and primary ablations remain necessary to measure optimization variance.
+    \item \textbf{Residual Gap to Pure Thermodynamics on Unseen Short Hairpins}: Across the full 5,401-RNA \texttt{bpRNA-new} cohort ($<0.50$ \texttt{TR0} identity), C2TF narrows the OOD gap between deep foundation models and ViennaRNA Centroid by \texttt{35.4\%}, yet still trails Centroid (\texttt{0.6302}) and MXfold2 (\texttt{0.6328}) by \texttt{-6.98} to \texttt{-7.24 pp}. When the 2D ResNet branch $R_{ij}$ emits spurious OOD confidence despite accurate BPPs, gating $S^{(0)}$ alone cannot attenuate $R_{ij}$. Incorporating sequence-level language-model perplexity or embedding-density damping on $R_{ij}$ is a promising next experiment.
+    \item \textbf{Precision--Recall Conservatism from Fixed \texttt{S0-Dropout} and Missing Auxiliary Head Supervision}: Using a constant $p_{\mathrm{drop}}=0.35$ substantially strengthens \texttt{Telomerase} (\texttt{+10.38 pp} over additive) and extreme stress survival (\texttt{+35.39 pp} at $\Delta S_0=-8.0$), yet yields conservative recall on familiar or physics-weak folds (e.g., ArchiveII 9-fold Precision \texttt{0.7739} vs.\ Recall \texttt{0.6820}; \texttt{tmRNA} \texttt{0.7045} vs.\ \texttt{w/o ConvexGate 0.7189}). Furthermore, supervising only final logits $S^{\mathrm{C2TF}}$ allows $S^{(0)}$ to attenuate in certain folds. Curriculum scheduling of $p_{\mathrm{drop}}$ paired with lightweight auxiliary BCE supervision on $S^{(0)}$ warrants systematic evaluation.
+    \item \textbf{Additional Deep Baselines and Long-RNA / Crystal-Structure Benchmarks}: Our current benchmark comparison covers five ViennaRNA decoders, MXfold2, and 650M RiNALMo under identical 0-based scoring. Extending the exact unified harness to UFold \citep{fu2022ufold}, sincFold \citep{bugnon2024sincfold}, RNA-FM \citep{chen2022rnafm}, LinearPartition-based long RNAs ($L>600\text{ nt}$), and X-ray/cryo-EM curated PDB test sets will further establish breadth.
+\end{enumerate}
+
+\section{Conclusion}
+We diagnosed the out-of-distribution inversion and negative-logit suppression limiting 650M RNA foundation models and introduced \textbf{Calibrated Convex Thermodynamic Fusion (C2TF)}. Evaluated across 20 end-to-end 650M models and 10,681 test RNAs spanning ArchiveII, bpRNA \texttt{TS0}, \texttt{bpRNA-new}, and \texttt{RFC-CD}, C2TF delivers consistent gains over published deep and hybrid baselines, achieves state-of-the-art neural probability calibration, prevents negative-logit collapse, and preserves non-nested pseudoknot expressivity.
+
+\section*{Reproducibility Statement}
+All source code, portable YAML configurations, unit tests, analysis scripts, full CSV/Markdown tables (Tables~1--9), 300-DPI figures, and limitation logs are available at \url{https://github.com/JLiu-byte02/C2TF}. All validation-locked thresholds and early-stopping checkpoints were selected exclusively on holdout validation splits without touching test sets.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\appendix
+\section{Comprehensive Statistical Audit Summary}
+Table~\ref{tab:stat_audit} reports full paired bootstrap 95\% confidence intervals, paired standard errors, sequence-level Pearson correlations $\rho$, Cohen's $d_z$, Wilcoxon $p$-values, and Holm--Bonferroni adjusted $p$-values across key benchmark comparisons.
+
+\begin{table*}[t]
+\centering
+\caption{Selected 10,000-iteration paired bootstrap 95\% confidence intervals and Holm--Bonferroni significance audit.}
+\label{tab:stat_audit}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llrrrrrrr}
+\toprule
+\textbf{Benchmark} & \textbf{Comparison} & \textbf{$n$} & \textbf{Mean A} & \textbf{Mean B} & \textbf{Diff (pp, 95\% CI)} & \textbf{Corr $\rho$} & \textbf{Cohen's $d_z$} & \textbf{Holm $p$} \\
+\midrule
+ArchiveII (Pooled) & C2TF Soup vs.\ MXfold2 & 3,865 & 0.7801 & 0.7510 & +2.91 [+2.40, +3.41] & 0.637 & 0.180 & 3.78e-36 \\
+ArchiveII (Pooled) & C2TF Soup vs.\ ViennaRNA Centroid & 3,865 & 0.7801 & 0.5981 & +18.21 [+17.54, +18.87] & 0.533 & 0.864 & 0.00e+00 \\
+bpRNA TS0 & C2TF Full vs.\ RiNALMo Official & 1,305 & 0.7156 & 0.6971 & +1.85 [+1.10, +2.58] & 0.872 & 0.135 & 8.98e-04 \\
+bpRNA TS0 & C2TF Full vs.\ MXfold2 & 1,305 & 0.7156 & 0.5502 & +16.54 [+15.24, +17.88] & 0.616 & 0.673 & 3.77e-116 \\
+bpRNA-new & C2TF Full vs.\ RiNALMo Official & 5,401 & 0.5604 & 0.3996 & +16.08 [+15.43, +16.73] & 0.577 & 0.667 & 0.00e+00 \\
+bpRNA-new & C2TF Full vs.\ w/o ConvexGate & 5,401 & 0.5604 & 0.5366 & +2.39 [+1.90, +2.88] & 0.762 & 0.130 & 4.63e-30 \\
+bpRNA-new & C2TF Full vs.\ w/o S0-Dropout & 5,401 & 0.5604 & 0.5526 & +0.78 [+0.32, +1.26] & 0.774 & 0.044 & 4.42e-08 \\
+bpRNA-new & C2TF Full vs.\ w/o LogDist\&Ent & 5,401 & 0.5604 & 0.5289 & +3.15 [+2.64, +3.67] & 0.745 & 0.163 & 9.28e-37 \\
+bpRNA-new & C2TF Full vs.\ Zero-BPP Control & 5,401 & 0.5604 & 0.4283 & +13.21 [+12.59, +13.85] & 0.593 & 0.558 & 0.00e+00 \\
+bpRNA-new & C2TF Full vs.\ ViennaRNA Centroid & 5,401 & 0.5604 & 0.6302 & -6.98 [-7.52, -6.43] & 0.726 & -0.343 & 3.60e-138 \\
+RFC-CD & C2TF Full vs.\ RiNALMo Official & 110 & 0.6857 & 0.5843 & +10.14 [+5.54, +14.87] & 0.709 & 0.398 & 1.09e-04 \\
+RFC-CD & C2TF Full vs.\ MXfold2 & 110 & 0.6857 & 0.6828 & +0.29 [-2.95, +3.55] & 0.818 & 0.017 & 1.00e+00 \\
+RFC-CD & C2TF Full vs.\ ViennaRNA Centroid & 110 & 0.6857 & 0.7044 & -1.87 [-5.02, +1.13] & 0.831 & -0.113 & 1.00e+00 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\end{document}
