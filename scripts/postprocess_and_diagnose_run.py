@@ -284,6 +284,11 @@ def diagnose_split(
     acc_greedy = MetricAccumulator()
     acc_nolp = MetricAccumulator()
     acc_s0 = MetricAccumulator()
+    acc_seq = MetricAccumulator()
+    seq_pos_logits: List[float] = []
+    seq_neg_logits: List[float] = []
+    s0_pos_logits: List[float] = []
+    s0_neg_logits: List[float] = []
     stress_accs = {sh: MetricAccumulator() for sh in STRESS_SHIFTS}
     stress_gate_all = {sh: [] for sh in STRESS_SHIFTS}
     stress_gate_hbpp = {sh: [] for sh in STRESS_SHIFTS}
@@ -363,15 +368,27 @@ def diagnose_split(
         diag0 = shift_diags[0.0]
         logits0 = diag0["logits"][0, :L, :L].float().cpu().numpy()
         s0_0 = diag0["base_logits"][0, :L, :L].float().cpu().numpy()
+        seq_0 = (diag0["seq_logits"] if "seq_logits" in diag0 else diag0["base_logits"])[0, :L, :L].float().cpu().numpy()
         gate0 = diag0["gate"][0, :L, :L].float().cpu().numpy()
 
         pred_g = decode(logits0, seq, threshold)
         pred_nl = decode_nolp(logits0, seq, threshold)
         pred_s0 = decode(s0_0, seq, threshold)
+        pred_seq = decode(seq_0, seq, threshold)
 
         rg = acc_greedy.add(rid, fam, ref, pred_g, length=L)
         rnl = acc_nolp.add(rid, fam, ref, pred_nl, length=L)
         rs0 = acc_s0.add(rid, fam, ref, pred_s0, length=L)
+        acc_seq.add(rid, fam, ref, pred_seq, length=L)
+        if cand.any():
+            pm_np = cand & (tgt_np > 0.5)
+            nm_np = cand & (tgt_np <= 0.5)
+            if pm_np.any():
+                seq_pos_logits.append(float(np.mean(seq_0[pm_np])))
+                s0_pos_logits.append(float(np.mean(s0_0[pm_np])))
+            if nm_np.any():
+                seq_neg_logits.append(float(np.mean(seq_0[nm_np])))
+                s0_neg_logits.append(float(np.mean(s0_0[nm_np])))
 
         if has_pseudoknot(pred_g):
             non_nested_greedy += 1
@@ -558,6 +575,13 @@ def diagnose_split(
             "greedy_nolp": acc_nolp.summary(),
             "nussinov_dp": acc_dp.summary(),
             "base_s0_greedy": acc_s0.summary(),
+            "seq_stream_greedy": acc_seq.summary(),
+        },
+        "logit_decomposition": {
+            "base_s0_pos_mean": float(np.mean(s0_pos_logits)) if s0_pos_logits else None,
+            "base_s0_neg_mean": float(np.mean(s0_neg_logits)) if s0_neg_logits else None,
+            "seq_stream_pos_mean": float(np.mean(seq_pos_logits)) if seq_pos_logits else None,
+            "seq_stream_neg_mean": float(np.mean(seq_neg_logits)) if seq_neg_logits else None,
         },
         "calibration": {
             "final_logits": cal_final,

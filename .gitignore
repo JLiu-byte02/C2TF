@@ -7,9 +7,14 @@ __pycache__/
 
 # Data, thermo caches, weights, runs, outputs (never commit large binaries)
 data/
+data_extra/
+deps/
+third_party/
 weights/
+logs/
 runs/
 runs_*/
+.ext_venv/
 checkpoints/
 outputs/
 *.pt

@@ -425,3 +425,120 @@ def test_convex_gate_prior_scale_bias_soup_and_zerobpp(tmp_path):
     assert pytest.approx(float(sp["model"]["head.prior_bias"]), abs=1e-6) == 0.1
 
 
+def test_decoupled_convex_gate_v2_and_pdb_parser(tmp_path):
+    from scripts.prepare_pdb_benchmark import parse_bpseq
+
+    cfg_v2 = {
+        "backbone": {"type": "stub", "embed_dim": 64, "num_layers": 1, "num_heads": 4},
+        "head": {
+            "type": "wide2d",
+            "kwargs": {
+                "channels": ["s0", "bpp", "bpp_entropy", "log_distance", "candidate_mask"],
+                "conv_dim": 16,
+                "depth": 2,
+                "base_blocks": 1,
+                "base_conv_dim": 16,
+                "zero_init": True,
+                "fusion_mode": "decoupled_convex_gate",
+                "gate_init_bias": 2.0,
+                "s0_dropout_prob": 0.30,
+                "s0_dropout_prob_end": 0.10,
+            },
+        },
+    }
+    model = build_model(cfg_v2)
+    # Sequence ResNet input_conv must receive ONLY 3 decoupled sequence/geo channels (s0, log_distance, candidate_mask)
+    assert model.head.seq_channels == ("s0", "log_distance", "candidate_mask")
+    assert model.head.input_conv.in_channels == 3
+    assert model.data_channels() == ["bpp", "bpp_entropy"]
+    assert pytest.approx(model.head.set_epoch(1, 15), abs=1e-6) == 0.30
+    assert pytest.approx(model.head.set_epoch(15, 15), abs=1e-6) == 0.10
+
+    tokens = torch.tensor([[0, 5, 6, 7, 8, 5, 6, 7, 8, 2]], dtype=torch.long)
+    lengths = torch.tensor([8], dtype=torch.long)
+    padding_mask = torch.zeros_like(tokens, dtype=torch.bool)
+    pair_mask = torch.ones((1, 8, 8), dtype=torch.bool)
+    eligible = torch.ones((1, 8, 8), dtype=torch.bool)
+    bpp = torch.full((1, 8, 8), 0.05, dtype=torch.float32)
+    bpp[0, 1, 6] = bpp[0, 6, 1] = 0.95
+    ent = torch.full((1, 8, 8), 0.2, dtype=torch.float32)
+    channels = torch.stack([bpp, ent], dim=1)
+
+    model.eval()
+    diag = model.forward_with_diagnostics(
+        tokens, lengths=lengths, padding_mask=padding_mask, channels=channels, pair_mask=pair_mask, eligible_mask=eligible, s0_bias_shift=-6.0
+    )
+    assert {"logits", "base_logits", "seq_logits", "prior_logits", "gate", "residual"} <= set(diag.keys())
+    assert torch.allclose(diag["logits"], diag["logits"].transpose(-1, -2), atol=1e-5)
+    assert float(diag["logits"][0, 1, 6].detach()) > 0.5
+
+    # Training pass with auxiliary seq_logits BCE loss drives gradients to both seq and physics branches
+    model.train()
+    model.zero_grad()
+    diag_tr = model.forward_with_diagnostics(
+        tokens, lengths=lengths, padding_mask=padding_mask, channels=channels, pair_mask=pair_mask, eligible_mask=eligible
+    )
+    loss = (diag_tr["logits"] ** 2).mean() + 0.25 * (diag_tr["seq_logits"] ** 2).mean()
+    loss.backward()
+    assert any(p.grad is not None and p.grad.abs().sum().item() > 0 for p in model.head.gate_net.parameters())
+    assert model.head.prior_scale.grad is not None and abs(float(model.head.prior_scale.grad)) > 0.0
+
+    # Verify 1-based bpseq conversion separates canonical eligible pairs vs noncanonical/short pairs
+    bpseq_f = tmp_path / "toy.bpseq"
+    bpseq_f.write_text(
+        "1 G 10\n2 G 9\n3 C 8\n4 A 5\n5 C 4\n6 A 0\n7 U 0\n8 G 3\n9 U 2\n10 C 1\n",
+        encoding="utf-8",
+    )
+    seq, canon, all_p = parse_bpseq(bpseq_f)
+    assert seq == "GGCACAUGUC"
+    assert [0, 9] in canon and [1, 8] in canon and [2, 7] in canon
+    assert [3, 4] not in canon and [3, 4] in all_p
+
+
+def test_convex_gate_v2_signed_discrepancy_and_silence():
+    cfg_plus = {
+        "backbone": {"type": "stub", "embed_dim": 64, "num_layers": 1, "num_heads": 4},
+        "head": {
+            "type": "wide2d",
+            "kwargs": {
+                "channels": ["s0", "bpp", "bpp_entropy", "log_distance", "candidate_mask"],
+                "conv_dim": 16,
+                "depth": 2,
+                "base_blocks": 1,
+                "base_conv_dim": 16,
+                "zero_init": True,
+                "fusion_mode": "convex_gate_v2",
+                "gate_init_bias": -1.5,
+                "s0_dropout_prob": 1.0,
+                "s0_silence_prob": 1.0,
+                "s0_shift_range": [-4.5, -1.5],
+            },
+        },
+    }
+    model = build_model(cfg_plus)
+    assert model.head.gate_net[0].in_channels == 10  # 5 raw + 5 signed gate features
+
+    tokens = torch.tensor([[0, 5, 6, 7, 8, 5, 6, 7, 8, 2]], dtype=torch.long)
+    lengths = torch.tensor([8], dtype=torch.long)
+    padding_mask = torch.zeros_like(tokens, dtype=torch.bool)
+    pair_mask = torch.ones((1, 8, 8), dtype=torch.bool)
+    eligible = torch.ones((1, 8, 8), dtype=torch.bool)
+    bpp = torch.full((1, 8, 8), 0.05, dtype=torch.float32)
+    bpp[0, 1, 6] = bpp[0, 6, 1] = 0.95
+    ent = torch.full((1, 8, 8), 0.2, dtype=torch.float32)
+    channels = torch.stack([bpp, ent], dim=1)
+
+    model.train()
+    diag_tr = model.forward_with_diagnostics(
+        tokens, lengths=lengths, padding_mask=padding_mask, channels=channels, pair_mask=pair_mask, eligible_mask=eligible
+    )
+    assert "clean_base_logits" in diag_tr
+    # With s0_dropout_prob=1.0 and s0_silence_prob=1.0, s0_used is pure negative silence + Gaussian noise
+    assert float(diag_tr["base_logits"][0, 1, 6].mean().detach()) < 0.0 or float(diag_tr["base_logits"].mean().detach()) < 0.0
+    loss = (diag_tr["logits"] ** 2).mean() + 0.05 * (diag_tr["clean_base_logits"] ** 2).mean()
+    loss.backward()
+    assert any(p.grad is not None and p.grad.abs().sum().item() > 0 for p in model.head.gate_net.parameters())
+    assert model.head.prior_scale.grad is not None and abs(float(model.head.prior_scale.grad)) > 0.0
+
+
+

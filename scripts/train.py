@@ -895,6 +895,7 @@ def run_training(cfg: dict, args: argparse.Namespace) -> dict:
     pos_weight = train_cfg.get("pos_weight")
     save_every_epoch = bool(train_cfg.get("save_every_epoch", False))
     save_epochs = {int(ep) for ep in (train_cfg.get("save_epochs") or [])}
+    aux_seq_weight = float(train_cfg.get("aux_seq_weight", 0.0))
     completed_epoch = start_epoch - 1
 
     try:
@@ -912,6 +913,8 @@ def run_training(cfg: dict, args: argparse.Namespace) -> dict:
                 weight_decay=float(train_cfg.get("weight_decay", 0.01)),
                 entry_lr_mode=str(train_cfg.get("unfreeze_entry_lr", "base")),
             )
+            if hasattr(getattr(model, "head", None), "set_epoch"):
+                model.head.set_epoch(epoch, epochs)
             if unfreeze_record is not None and device.type == "cuda":
                 torch.cuda.empty_cache()
             model.train()
@@ -923,18 +926,41 @@ def run_training(cfg: dict, args: argparse.Namespace) -> dict:
             for step, batch in enumerate(train_loader):
                 batch = batch_to_device(batch, device)
                 with autocast_context(device, amp):
-                    logits = model(
-                        batch["tokens"],
-                        lengths=batch["lengths"],
-                        padding_mask=batch["padding_mask"],
-                        channels=batch.get("channels"),
-                        pair_mask=batch["pair_mask"],
-                        channel_names=model.data_channels(),
-                        eligible_mask=batch.get("eligible"),
-                    )
-                    loss = pair_bce_from_batch(
-                        logits, batch, pos_weight=pos_weight, mode=loss_mode
-                    )
+                    if aux_seq_weight > 0.0:
+                        diag_out = model.forward_with_diagnostics(
+                            batch["tokens"],
+                            lengths=batch["lengths"],
+                            padding_mask=batch["padding_mask"],
+                            channels=batch.get("channels"),
+                            pair_mask=batch["pair_mask"],
+                            channel_names=model.data_channels(),
+                            eligible_mask=batch.get("eligible"),
+                        )
+                        loss = pair_bce_from_batch(
+                            diag_out["logits"], batch, pos_weight=pos_weight, mode=loss_mode
+                        )
+                        aux_logits = diag_out.get(
+                            "seq_logits", diag_out.get("clean_base_logits", diag_out["base_logits"])
+                        )
+                        if loss is not None and aux_logits is not None:
+                            seq_loss = pair_bce_from_batch(
+                                aux_logits, batch, pos_weight=pos_weight, mode=loss_mode
+                            )
+                            if seq_loss is not None:
+                                loss = loss + aux_seq_weight * seq_loss
+                    else:
+                        logits = model(
+                            batch["tokens"],
+                            lengths=batch["lengths"],
+                            padding_mask=batch["padding_mask"],
+                            channels=batch.get("channels"),
+                            pair_mask=batch["pair_mask"],
+                            channel_names=model.data_channels(),
+                            eligible_mask=batch.get("eligible"),
+                        )
+                        loss = pair_bce_from_batch(
+                            logits, batch, pos_weight=pos_weight, mode=loss_mode
+                        )
                 if loss is None:
                     continue
                 if not torch.isfinite(loss):

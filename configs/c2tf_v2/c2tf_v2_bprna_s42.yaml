@@ -1,0 +1,121 @@
+# C2TF-v2 Anchored Decoupled Convex Gate bpRNA flagship (seed=42)
+run_name: c2tf_v2_bprna_s42
+seed: 42
+device: auto
+output_dir: runs
+data:
+  train:
+    glob: data/datasets/official_bprna_train.jsonl.gz
+  select:
+    glob: data/datasets/official_bprna_valid.jsonl.gz
+  eval:
+    TS0:
+      glob: data/datasets/official_bprna_test.jsonl.gz
+    bpRNA-new:
+      glob: data/datasets/official_bprna_bprna_new.jsonl.gz
+    RFC-CD:
+      glob: data/datasets/rfc_cd_strict.jsonl.gz
+    PDB_test:
+      glob: data/datasets/pdb_test.jsonl.gz
+  thermo_dir: data/thermo/unified
+  require_thermo: true
+  channels:
+  - bpp
+  - bpp_entropy
+  max_length: 1024
+  min_sep: 4
+  strict_sequence: false
+  strict_pairs: false
+  require_eligible: false
+  use_rinalmo_alphabet: true
+model:
+  backbone:
+    type: rinalmo
+    lm_config: giga
+    pretrained_path: weights/rinalmo_giga_native.pt
+    mode: frozen
+    last_k: 3
+    flash_attn: false
+    gradient_checkpointing: true
+  head:
+    type: wide2d
+    kwargs:
+      channels:
+      - s0
+      - bpp
+      - bpp_entropy
+      - log_distance
+      - candidate_mask
+      conv_dim: 64
+      depth: 4
+      kernel_size: 3
+      base_blocks: 2
+      base_conv_dim: 64
+      zero_init: true
+      fusion_mode: decoupled_convex_gate
+      prior_eps: 0.0001
+      gate_init_bias: -1.0
+      s0_dropout_prob: 0.3
+      s0_dropout_prob_end: 0.1
+      s0_shift_range:
+      - -4.0
+      - -1.2
+      prior_scale_init: 1.0
+      prior_bias_init: 0.0
+      phys_residual_scale: 2.0
+train:
+  epochs: 15
+  batch_size: 1
+  eval_batch_size: 1
+  eval_max_tokens_per_batch: 512
+  bucket_size: 1
+  grad_accum: 1
+  optimizer: adam
+  betas:
+  - 0.9
+  - 0.999
+  lr: 0.0001
+  weight_decay: 0.0
+  fused_optimizer: true
+  loss: full_upper_triangle
+  scheduler: linear
+  scheduler_total_steps: 7000
+  min_lr_ratio: 0.1
+  warmup_steps: 0
+  clip_grad_norm: 1.0
+  bf16: true
+  patience: 0
+  log_every: 50
+  num_workers: 0
+  save_every_epoch: false
+  save_epochs:
+  - 13
+  - 14
+  - 15
+  smoke_epochs: 2
+  smoke_max_length: 512
+  smoke_max_records: 8
+  unfreeze_initial_denom_lr: 10.0
+  unfreeze_entry_lr: base
+  unfreeze_schedule:
+    1:
+      mode: frozen
+    4:
+      mode: last_k
+      last_k: 3
+    7:
+      mode: last_k
+      last_k: 6
+    10:
+      mode: last_k
+      last_k: 9
+    13:
+      mode: last_k
+      last_k: 12
+  aux_seq_weight: 0.25
+selection:
+  metric: rna_macro_official_flexible_f1
+  thresholds: 0.01:0.50:0.01
+decode:
+  min_sep: 4
+  write_predictions: true

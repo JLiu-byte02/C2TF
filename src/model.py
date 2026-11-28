@@ -552,9 +552,12 @@ class Wide2DHead(nn.Module):
         prior_eps: float = 1e-4,
         gate_init_bias: float = -1.5,
         s0_dropout_prob: float = 0.0,
+        s0_dropout_prob_end: float | None = None,
         s0_shift_range: Sequence[float] = (-4.5, -1.5),
         prior_scale_init: float = 1.0,
         prior_bias_init: float = 0.0,
+        phys_residual_scale: float = 2.0,
+        s0_silence_prob: float = 0.0,
     ):
         super().__init__()
         channels = tuple(channels)
@@ -570,10 +573,12 @@ class Wide2DHead(nn.Module):
                 f"zero_channels {unknown_zero} must be a subset of head channels {channels}"
             )
         fusion_mode = str(fusion_mode).lower()
-        if fusion_mode not in ("additive", "convex_gate"):
-            raise ValueError(f"unknown fusion_mode {fusion_mode!r}; expected 'additive' or 'convex_gate'")
-        if fusion_mode == "convex_gate" and "bpp" not in channels:
-            raise ValueError("fusion_mode='convex_gate' requires 'bpp' in head channels")
+        if fusion_mode not in ("additive", "convex_gate", "convex_gate_v2", "decoupled_convex_gate"):
+            raise ValueError(
+                f"unknown fusion_mode {fusion_mode!r}; expected 'additive', 'convex_gate', 'convex_gate_v2', or 'decoupled_convex_gate'"
+            )
+        if fusion_mode in ("convex_gate", "convex_gate_v2", "decoupled_convex_gate") and "bpp" not in channels:
+            raise ValueError(f"fusion_mode={fusion_mode!r} requires 'bpp' in head channels")
         if len(s0_shift_range) != 2 or float(s0_shift_range[0]) > float(s0_shift_range[1]):
             raise ValueError(f"invalid s0_shift_range {s0_shift_range!r}; expected (lo, hi) with lo <= hi")
         self.embed_dim = int(embed_dim)
@@ -584,28 +589,63 @@ class Wide2DHead(nn.Module):
         self.prior_eps = float(prior_eps)
         self.gate_init_bias = float(gate_init_bias)
         self.s0_dropout_prob = float(s0_dropout_prob)
+        self.s0_dropout_prob_end = None if s0_dropout_prob_end is None else float(s0_dropout_prob_end)
+        self.current_drop_prob = float(s0_dropout_prob)
         self.s0_shift_range = (float(s0_shift_range[0]), float(s0_shift_range[1]))
         self.prior_scale_init = float(prior_scale_init)
         self.prior_bias_init = float(prior_bias_init)
+        self.phys_residual_scale = float(phys_residual_scale)
+        self.s0_silence_prob = float(s0_silence_prob)
         self.base = OuterProductPairHead(
             embed_dim, num_blocks=base_blocks, conv_dim=base_conv_dim, kernel_size=kernel_size
         )
-        self.input_conv = nn.Conv2d(len(channels), conv_dim, kernel_size=1)
+        if self.fusion_mode == "decoupled_convex_gate":
+            # Strictly decouple sequence ResNet from thermodynamic BPP channels to prevent residual hijacking
+            seq_chs = tuple(c for c in channels if c not in ("bpp", "bpp_entropy"))
+            if "s0" not in seq_chs:
+                seq_chs = ("s0",) + seq_chs
+            self.seq_channels: tuple[str, ...] = seq_chs
+        else:
+            self.seq_channels = channels
+        self.input_conv = nn.Conv2d(len(self.seq_channels), conv_dim, kernel_size=1)
         self.resnet = ResNet2D(conv_dim, depth, kernel_size)
         self.out_conv = nn.Conv2d(conv_dim, 1, kernel_size=1)
-        if self.fusion_mode == "convex_gate":
+        if self.fusion_mode == "decoupled_convex_gate":
+            self.prior_scale = nn.Parameter(torch.tensor(self.prior_scale_init, dtype=torch.float32))
+            self.prior_bias = nn.Parameter(torch.tensor(self.prior_bias_init, dtype=torch.float32))
+            # Bounded local helix smoother for calibrated physics branch: [bpp, bpp_entropy, log_dist, cand_mask]
+            self.phys_prior_net = nn.Sequential(
+                nn.Conv2d(4, 16, kernel_size=3, padding="same"),
+                nn.ReLU(inplace=True),
+                nn.Conv2d(16, 1, kernel_size=3, padding="same"),
+            )
+            nn.init.zeros_(self.phys_prior_net[-1].weight)
+            nn.init.zeros_(self.phys_prior_net[-1].bias)
+            gate_hidden = max(24, conv_dim // 2)
+            # 9-channel signed-disagreement & global sequence-confidence gate
+            self.gate_net = nn.Sequential(
+                nn.Conv2d(9, gate_hidden, kernel_size=1),
+                nn.ReLU(inplace=True),
+                nn.Conv2d(gate_hidden, 1, kernel_size=3, padding="same"),
+            )
+            nn.init.zeros_(self.gate_net[-1].weight)
+            nn.init.constant_(self.gate_net[-1].bias, self.gate_init_bias)
+        elif self.fusion_mode in ("convex_gate", "convex_gate_v2"):
+            self.phys_prior_net = None
             self.prior_scale = nn.Parameter(torch.tensor(self.prior_scale_init, dtype=torch.float32))
             self.prior_bias = nn.Parameter(torch.tensor(self.prior_bias_init, dtype=torch.float32))
             gate_hidden = max(16, conv_dim // 2)
-            # Gate receives raw channels + [p_s0, scaled_prior_logit, |p_s0 - bpp|, p_s0*(1-p_s0)]
+            # Gate receives raw channels + [p_s0, scaled_prior_logit, discrepancy feature(s), 4*p_s0*(1-p_s0)]
+            extra_gate_ch = 5 if self.fusion_mode == "convex_gate_v2" else 4
             self.gate_net = nn.Sequential(
-                nn.Conv2d(len(channels) + 4, gate_hidden, kernel_size=1),
+                nn.Conv2d(len(channels) + extra_gate_ch, gate_hidden, kernel_size=1),
                 nn.ReLU(inplace=True),
                 nn.Conv2d(gate_hidden, 1, kernel_size=3, padding="same"),
             )
             nn.init.zeros_(self.gate_net[-1].weight)
             nn.init.constant_(self.gate_net[-1].bias, self.gate_init_bias)
         elif self.uncertainty_gate:
+            self.phys_prior_net = None
             self.register_parameter("prior_scale", None)
             self.register_parameter("prior_bias", None)
             gate_hidden = max(16, conv_dim // 4)
@@ -615,6 +655,7 @@ class Wide2DHead(nn.Module):
                 nn.Conv2d(gate_hidden, 1, kernel_size=1),
             )
         else:
+            self.phys_prior_net = None
             self.register_parameter("prior_scale", None)
             self.register_parameter("prior_bias", None)
             self.gate_net = None
@@ -622,10 +663,22 @@ class Wide2DHead(nn.Module):
             nn.init.zeros_(self.out_conv.weight)
             nn.init.zeros_(self.out_conv.bias)
 
+    def set_epoch(self, epoch: int, total_epochs: int) -> float:
+        """Cosine-anneal prior-exposure dropout probability when ``s0_dropout_prob_end`` is set."""
+        if self.s0_dropout_prob_end is None or total_epochs <= 1:
+            self.current_drop_prob = float(self.s0_dropout_prob)
+        else:
+            t = min(max(epoch - 1, 0) / max(total_epochs - 1, 1), 1.0)
+            cos_w = 0.5 * (1.0 + math.cos(math.pi * t))
+            self.current_drop_prob = self.s0_dropout_prob_end + (
+                self.s0_dropout_prob - self.s0_dropout_prob_end
+            ) * cos_w
+        return float(self.current_drop_prob)
+
     def _load_from_state_dict(
         self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
     ):
-        if self.fusion_mode == "convex_gate":
+        if self.fusion_mode in ("convex_gate", "convex_gate_v2", "decoupled_convex_gate"):
             if self.prior_scale is not None and (prefix + "prior_scale") not in state_dict:
                 state_dict[prefix + "prior_scale"] = self.prior_scale.detach().clone()
             if self.prior_bias is not None and (prefix + "prior_bias") not in state_dict:
@@ -705,6 +758,116 @@ class Wide2DHead(nn.Module):
         s0_bias_shift: float = 0.0,
     ) -> Dict[str, torch.Tensor]:
         base_logits = self.base(emb)
+        if self.fusion_mode == "decoupled_convex_gate":
+            seq_tensors = [
+                self._channel_tensor(
+                    name,
+                    base_logits=base_logits,
+                    features=features,
+                    pair_mask=pair_mask,
+                    eligible_mask=eligible_mask,
+                )
+                for name in self.seq_channels
+            ]
+            seq_x = self.input_conv(torch.cat(seq_tensors, dim=1))
+            seq_x = self.resnet(seq_x)
+            correction = self.out_conv(seq_x).squeeze(1)
+            lseq_clean = symmetrize_logits(base_logits + correction)
+
+            lseq_used = lseq_clean
+            drop_prob = float(getattr(self, "current_drop_prob", self.s0_dropout_prob))
+            if s0_bias_shift != 0.0:
+                lseq_used = symmetrize_logits(lseq_clean + float(s0_bias_shift))
+            elif self.training and drop_prob > 0.0:
+                batch = lseq_clean.shape[0]
+                drop_mask = torch.rand((batch, 1, 1), device=lseq_clean.device) < drop_prob
+                if drop_mask.any():
+                    lo, hi = self.s0_shift_range
+                    shifts = torch.empty(
+                        (batch, 1, 1), device=lseq_clean.device, dtype=lseq_clean.dtype
+                    ).uniform_(lo, hi)
+                    scales = torch.empty(
+                        (batch, 1, 1), device=lseq_clean.device, dtype=lseq_clean.dtype
+                    ).uniform_(0.25, 0.75)
+                    noise = torch.randn_like(lseq_clean) * 0.5
+                    corrupted = symmetrize_logits((lseq_clean.detach() * scales) + shifts + noise)
+                    lseq_used = torch.where(drop_mask, corrupted, lseq_clean)
+
+            bpp_t = self._channel_tensor(
+                "bpp", base_logits=base_logits, features=features, pair_mask=pair_mask, eligible_mask=eligible_mask
+            ).squeeze(1)
+            ent_t = (
+                self._channel_tensor(
+                    "bpp_entropy", base_logits=base_logits, features=features, pair_mask=pair_mask, eligible_mask=eligible_mask
+                ).squeeze(1)
+                if "bpp_entropy" in self.channels
+                else bpp_t.new_zeros(bpp_t.shape)
+            )
+            ld_t = self._channel_tensor(
+                "log_distance", base_logits=base_logits, features=features, pair_mask=pair_mask, eligible_mask=eligible_mask
+            ).squeeze(1)
+            cm_t = self._channel_tensor(
+                "candidate_mask", base_logits=base_logits, features=features, pair_mask=pair_mask, eligible_mask=eligible_mask
+            ).squeeze(1)
+
+            bpp_clamped = bpp_t.float().clamp(min=self.prior_eps, max=1.0 - self.prior_eps)
+            raw_prior_logits = torch.log(bpp_clamped) - torch.log1p(-bpp_clamped)
+            scale = self.prior_scale.float().clamp(min=0.05, max=10.0)
+            bias = self.prior_bias.float().clamp(min=-8.0, max=8.0)
+            phys_in = torch.stack([bpp_t, ent_t, ld_t, cm_t], dim=1)
+            phys_res = self.phys_residual_scale * torch.tanh(self.phys_prior_net(phys_in).squeeze(1).float())
+            prior_logits = symmetrize_logits((scale * raw_prior_logits + bias + phys_res).clamp(min=-12.0, max=12.0)).to(base_logits.dtype)
+
+            lseq_safe = lseq_used.clamp(min=-12.0, max=12.0)
+            p_seq = torch.sigmoid(lseq_safe.float()).to(base_logits.dtype)
+            # Sequence-level global neural confidence scalar broadcast to (B, L, L)
+            length_i = lseq_clean.shape[-1]
+            tri_up = torch.triu(torch.ones((length_i, length_i), device=lseq_clean.device, dtype=torch.bool), diagonal=1)
+            cand_bool = (cm_t > 0.5) & tri_up.unsqueeze(0)
+            k_top = max(4, length_i // 4)
+            global_conf_list = []
+            for bi in range(lseq_clean.shape[0]):
+                vals_b = p_seq[bi][cand_bool[bi]].detach().float()
+                if vals_b.numel() == 0:
+                    c_b = p_seq.new_zeros((1, 1))
+                else:
+                    k_b = min(k_top, int(vals_b.numel()))
+                    c_b = torch.topk(vals_b, k=k_b).values.mean().to(base_logits.dtype).view(1, 1)
+                global_conf_list.append(c_b)
+            c_seq_global = torch.stack(global_conf_list, dim=0).expand(-1, length_i, length_i)
+
+            phys_excess = torch.relu(bpp_t - p_seq)
+            seq_excess = torch.relu(p_seq - bpp_t)
+            uncert_seq = 4.0 * p_seq * (1.0 - p_seq)
+            gate_in = torch.stack(
+                [
+                    lseq_safe / 10.0,
+                    bpp_t,
+                    ent_t,
+                    ld_t,
+                    cm_t,
+                    phys_excess,
+                    seq_excess,
+                    uncert_seq,
+                    c_seq_global,
+                ],
+                dim=1,
+            )
+            gate_raw = self.gate_net(gate_in).squeeze(1)
+            gate_raw = 0.5 * (gate_raw + gate_raw.transpose(-1, -2))
+            gate = torch.sigmoid(gate_raw)
+            raw_logits = (1.0 - gate) * lseq_safe + gate * prior_logits
+            return {
+                "logits": symmetrize_logits(raw_logits),
+                "base_logits": symmetrize_logits(base_logits),
+                "clean_base_logits": symmetrize_logits(base_logits),
+                "seq_logits": lseq_clean,
+                "prior_logits": prior_logits,
+                "gate": gate,
+                "residual": symmetrize_logits(correction),
+            }
+
+        clean_base_logits = symmetrize_logits(base_logits)
         s0_used = base_logits
         if s0_bias_shift != 0.0:
             s0_used = base_logits + float(s0_bias_shift)
@@ -716,11 +879,21 @@ class Wide2DHead(nn.Module):
                 shifts = torch.empty(
                     (batch, 1, 1), device=base_logits.device, dtype=base_logits.dtype
                 ).uniform_(lo, hi)
-                scales = torch.empty(
-                    (batch, 1, 1), device=base_logits.device, dtype=base_logits.dtype
-                ).uniform_(0.3, 0.8)
-                noise = torch.randn_like(base_logits) * 0.5
-                corrupted = (base_logits.detach() * scales) + shifts + noise
+                if self.fusion_mode == "convex_gate_v2":
+                    scales = torch.empty(
+                        (batch, 1, 1), device=base_logits.device, dtype=base_logits.dtype
+                    ).uniform_(0.25, 0.75)
+                    silence_mask = torch.rand((batch, 1, 1), device=base_logits.device) < self.s0_silence_prob
+                    eff_scales = torch.where(silence_mask, torch.zeros_like(scales), scales)
+                    noise_sd = torch.where(silence_mask, 1.0, 0.5).to(base_logits.dtype)
+                    noise = torch.randn_like(base_logits) * noise_sd
+                    corrupted = (base_logits.detach() * eff_scales) + shifts + noise
+                else:
+                    scales = torch.empty(
+                        (batch, 1, 1), device=base_logits.device, dtype=base_logits.dtype
+                    ).uniform_(0.3, 0.8)
+                    noise = torch.randn_like(base_logits) * 0.5
+                    corrupted = (base_logits.detach() * scales) + shifts + noise
                 s0_used = torch.where(drop_mask, corrupted, base_logits)
 
         channel_tensors = [
@@ -738,7 +911,7 @@ class Wide2DHead(nn.Module):
         x = self.resnet(x)
         correction = self.out_conv(x).squeeze(1)
 
-        if self.fusion_mode == "convex_gate":
+        if self.fusion_mode in ("convex_gate", "convex_gate_v2"):
             bpp_idx = self.channels.index("bpp")
             bpp_tensor = channel_tensors[bpp_idx].squeeze(1)
             bpp_clamped = bpp_tensor.float().clamp(min=self.prior_eps, max=1.0 - self.prior_eps)
@@ -747,10 +920,14 @@ class Wide2DHead(nn.Module):
             bias = self.prior_bias.float().clamp(min=-8.0, max=8.0)
             prior_logits = (scale * raw_prior_logits + bias).to(s0_used.dtype)
             p_s0 = torch.sigmoid(s0_used.float()).to(s0_used.dtype).unsqueeze(1)
-            discrepancy = (p_s0 - bpp_tensor.unsqueeze(1)).abs()
+            bpp_u = bpp_tensor.unsqueeze(1)
+            if self.fusion_mode == "convex_gate_v2":
+                discrep_feats = [torch.relu(bpp_u - p_s0), torch.relu(p_s0 - bpp_u)]
+            else:
+                discrep_feats = [(p_s0 - bpp_u).abs()]
             entropy_s0 = p_s0 * (1.0 - p_s0)
             gate_in = torch.cat(
-                [raw_x, p_s0, (prior_logits / 10.0).unsqueeze(1), discrepancy, entropy_s0],
+                [raw_x, p_s0, (prior_logits / 10.0).unsqueeze(1), *discrep_feats, entropy_s0],
                 dim=1,
             )
             gate_raw = self.gate_net(gate_in).squeeze(1)
@@ -767,13 +944,16 @@ class Wide2DHead(nn.Module):
             prior_logits = s0_used.new_zeros(s0_used.shape)
             raw_logits = s0_used + correction
 
-        return {
+        res_dict = {
             "logits": symmetrize_logits(raw_logits),
             "base_logits": symmetrize_logits(s0_used),
             "prior_logits": symmetrize_logits(prior_logits),
             "gate": gate,
             "residual": symmetrize_logits(correction),
         }
+        if self.fusion_mode == "convex_gate_v2":
+            res_dict["clean_base_logits"] = clean_base_logits
+        return res_dict
 
     def forward_with_diagnostics(
         self,
