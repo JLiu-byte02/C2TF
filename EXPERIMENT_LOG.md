@@ -83,4 +83,27 @@ All 6 additional Polar ArchiveII 650M runs (`Telomerase` + `tmRNA` across `seeds
 | `tmRNA` — **`C2TF Full`** | **`0.6967 ± 0.0155`** | **`0.7298 ± 0.0163`** | `0.6080 ± 0.0104` | **`0.6684 ± 0.0196`** | **`0.0015 ± 0.0001`** | **`0.6744 ± 0.0222`** |
 
 - Across 3 independent seeds on `Telomerase`, `C2TF Full` outperforms `w/o ConvexGate` by **`+11.81 pp`** clean Exact F1 with `4.7×` lower cross-seed variance (`SD = 0.0040` vs. `0.0186`) and **`+46.05 pp`** under $\Delta S_0=-8.0$.
-- **In Progress**: Completing 3-seed `bpRNA` + `PDB_test` evaluation (`bprna_c2tf_full_s{42,73}`, `bprna_c2tf_wo_convex_gate_s{42,73}`).
+
+---
+
+## Milestone 4: Full 3-Seed `bpRNA` + `PDB_test` Matrix & Camera-Ready Synthesis (All 33 650M Runs Complete)
+All 4 multi-seed `bpRNA` 650M runs (`bprna_c2tf_full_s{42,73}`, `bprna_c2tf_wo_convex_gate_s{42,73}`) completed end-to-end training (`TR0 -> VL0`), Weight Soup construction (epochs `13–15`), and unified evaluation across `TS0`, `bpRNA-new`, `RFC-CD`, and zero-exposure 3D `PDB_test`. Full results are synthesized in [`results/tables/table10_pdb_3d_and_baselines.md`](results/tables/table10_pdb_3d_and_baselines.md), [`results/tables/table12_multiseed_3seed_summary.md`](results/tables/table12_multiseed_3seed_summary.md), [`results/tables/table13_two_pole_mechanism_ablation.md`](results/tables/table13_two_pole_mechanism_ablation.md), and [`results/figures/fig9_c2tf_multiseed_pdb_and_scaling.png`](results/figures/fig9_c2tf_multiseed_pdb_and_scaling.png):
+
+| Cohort | Variant | Exact F1 (`mean ± SD`) | Flex F1 (`mean ± SD`) | Stress $\Delta S_0=-8.0$ | ECE (`mean ± SD`) | AUPRC (`mean ± SD`) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| `bpRNA TS0` ($n=1{,}305$) | **C2TF Weight Soup** | **`0.7171 ± 0.0014`** | **`0.7792 ± 0.0004`** | **`0.6935 ± 0.0031`** | **`0.0009 ± 0.0000`** | **`0.8016 ± 0.0021`** |
+| `bpRNA TS0` ($n=1{,}305$) | C2TF Single-Best | `0.7086 ± 0.0007` | `0.7708 ± 0.0006` | `0.6815 ± 0.0052` | `0.0011 ± 0.0001` | `0.7892 ± 0.0028` |
+| `bpRNA TS0` ($n=1{,}305$) | w/o ConvexGate (Add.) | `0.7139 ± 0.0012` | `0.7750 ± 0.0007` | `0.2989 ± 0.0476` | `0.0014 ± 0.0001` | `0.7928 ± 0.0008` |
+| `bpRNA-new` ($n=5{,}401$) | **C2TF Weight Soup** | **`0.5618 ± 0.0041`** | **`0.5839 ± 0.0032`** | **`0.5827 ± 0.0050`** | **`0.0031 ± 0.0003`** | **`0.5388 ± 0.0093`** |
+| `bpRNA-new` ($n=5{,}401$) | C2TF Single-Best | `0.5466 ± 0.0175` | `0.5680 ± 0.0185` | `0.5704 ± 0.0096` | `0.0035 ± 0.0005` | `0.5161 ± 0.0190` |
+| `bpRNA-new` ($n=5{,}401$) | w/o ConvexGate (Add.) | `0.5401 ± 0.0071` | `0.5667 ± 0.0084` | `0.0301 ± 0.0174` | `0.0044 ± 0.0002` | `0.4918 ± 0.0023` |
+| `RFC-CD` ($n=110$) | **C2TF Weight Soup** | **`0.6826 ± 0.0058`** | **`0.7067 ± 0.0067`** | **`0.6937 ± 0.0117`** | **`0.0057 ± 0.0005`** | **`0.7443 ± 0.0115`** |
+| `RFC-CD` ($n=110$) | C2TF Single-Best | `0.6725 ± 0.0233` | `0.6947 ± 0.0224` | `0.6817 ± 0.0164` | `0.0059 ± 0.0010` | `0.7382 ± 0.0128` |
+| `RFC-CD` ($n=110$) | w/o ConvexGate (Add.) | `0.6688 ± 0.0206` | `0.6976 ± 0.0173` | `0.2514 ± 0.0483` | `0.0071 ± 0.0006` | `0.7388 ± 0.0147` |
+| `PDB_test` Canon ($n=116$) | **C2TF Weight Soup** | **`0.7291 ± 0.0113`** | **`0.7461 ± 0.0081`** | **`0.7427 ± 0.0077`** | **`0.0066 ± 0.0005`** | **`0.7118 ± 0.0094`** |
+| `PDB_test` All-3D ($n=116$) | **C2TF Weight Soup** | **`0.6665 ± 0.0100`** | **`0.6881 ± 0.0058`** | — | — | — |
+| `PDB_test` Canon ($n=116$) | w/o ConvexGate (Add.) | `0.7215 ± 0.0080` | `0.7408 ± 0.0067` | `0.2161 ± 0.0802` | `0.0076 ± 0.0001` | `0.6914 ± 0.0040` |
+
+**Key Camera-Ready Findings**:
+- Weight Soup consistently stabilizes OOD generalization (`bpRNA-new SD = 0.0041` vs. Single-Best `0.0175`, a `4.3×` reduction; `RFC-CD SD = 0.0058` vs. Single-Best `0.0233`, a `4.0×` reduction) while boosting accuracy and calibration across all cohorts.
+- Across all three seeds on `PDB_test` (zero PDB exposure), C2TF Weight Soup achieves `0.7291 ± 0.0113` canonical F1 (`+5.94 pp` over `RiNALMo Official 0.6697`, `+8.06 pp` over `Seq-Only Wide2D 0.6485`, `+8.59 pp` over `Zero-BPP 0.6432`) and preserves `0.7427 ± 0.0077` under $\Delta S_0=-8.0$ (where additive `w/o ConvexGate` collapses to `0.2161 ± 0.0802`).

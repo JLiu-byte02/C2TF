@@ -1,5 +1,7 @@
+### Table 11: Cross-Model Inference Latency (ms/RNA) and Peak GPU Memory (MB) Scaling Across L in [64, 1024]
+
 | Method | Hardware | L=64_ms | L=128_ms | L=256_ms | L=384_ms | L=512_ms | L=768_ms | L=1024_ms | VRAM_L=256_MB | VRAM_L=512_MB | VRAM_L=1024_MB |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | ViennaRNA (Centroid, CPU 4T) | CPU (4 threads) | 4.93 | 20.46 | 103.21 | 290.22 | 605.40 | 1743.34 | 3784.54 | 0.0 (CPU) | 0.0 (CPU) | 0.0 (CPU) |
 | MXfold2 (MixC, CPU 4T) | CPU (4 threads) | 2109.37 | 2114.13 | 2963.69 | 4304.06 | 6291.41 | 12417.45 | 21314.73 | 0.0 (CPU) | 0.0 (CPU) | 0.0 (CPU) |
 | sincFold (v0.16.2, CPU 4T) | CPU (4 threads) | 116.26 | 448.53 | 1993.16 | 4494.76 | 7984.27 | 18309.56 | 32100.04 | 0.0 (CPU) | 0.0 (CPU) | 0.0 (CPU) |
