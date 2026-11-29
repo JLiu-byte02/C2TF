@@ -20,23 +20,18 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # (run_name, config_rel_path, primary_ckpt, make_soup, export_cases)
 V2_CORE_TASKS: List[Tuple[str, str, str, bool, bool]] = [
-    # Flagship bpRNA 3-seed comparison & C2TF+
+    # Flagship bpRNA 3-seed completion (seeds 42, 73 across all 5 benchmarks)
     ("bprna_c2tf_full_s42", "configs/c2tf_plus/bprna_c2tf_full_s42.yaml", "best", True, False),
     ("bprna_c2tf_full_s73", "configs/c2tf_plus/bprna_c2tf_full_s73.yaml", "best", True, False),
-    ("c2tf_plus_bprna_s17", "configs/c2tf_plus/c2tf_plus_bprna_s17.yaml", "best", True, True),
     ("bprna_c2tf_wo_convex_gate_s42", "configs/c2tf_plus/bprna_c2tf_wo_convex_gate_s42.yaml", "best", False, False),
     ("bprna_c2tf_wo_convex_gate_s73", "configs/c2tf_plus/bprna_c2tf_wo_convex_gate_s73.yaml", "best", False, False),
-    ("c2tf_plus_bprna_s42", "configs/c2tf_plus/c2tf_plus_bprna_s42.yaml", "best", True, False),
-    ("c2tf_plus_bprna_s73", "configs/c2tf_plus/c2tf_plus_bprna_s73.yaml", "best", True, False),
-    # Polar ArchiveII folds (C2TF+ validation & 3-seed completion)
-    ("c2tf_plus_arch_telomerase_s17", "configs/c2tf_plus/c2tf_plus_arch_telomerase_s17.yaml", "soup", True, True),
-    ("c2tf_plus_arch_tmRNA_s17", "configs/c2tf_plus/c2tf_plus_arch_tmRNA_s17.yaml", "soup", True, True),
+    # Polar ArchiveII 3-seed completion (seeds 42, 73; Telomerase + tmRNA)
     ("c2tf_arch_telomerase_s42", "configs/c2tf_plus/c2tf_arch_telomerase_s42.yaml", "soup", True, False),
     ("c2tf_arch_telomerase_s73", "configs/c2tf_plus/c2tf_arch_telomerase_s73.yaml", "soup", True, False),
-    ("c2tf_arch_tmRNA_s42", "configs/c2tf_plus/c2tf_arch_tmRNA_s42.yaml", "soup", True, False),
-    ("c2tf_arch_tmRNA_s73", "configs/c2tf_plus/c2tf_arch_tmRNA_s73.yaml", "soup", True, False),
     ("c2tf_arch_telomerase_wo_convex_gate_s42", "configs/c2tf_plus/c2tf_arch_telomerase_wo_convex_gate_s42.yaml", "soup", True, False),
     ("c2tf_arch_telomerase_wo_convex_gate_s73", "configs/c2tf_plus/c2tf_arch_telomerase_wo_convex_gate_s73.yaml", "soup", True, False),
+    ("c2tf_arch_tmRNA_s42", "configs/c2tf_plus/c2tf_arch_tmRNA_s42.yaml", "soup", True, False),
+    ("c2tf_arch_tmRNA_s73", "configs/c2tf_plus/c2tf_arch_tmRNA_s73.yaml", "soup", True, False),
 ]
 
 
@@ -53,7 +48,10 @@ def update_progress_board(runs_dir: Path) -> None:
                 comp = rdir / "COMPLETE.ok"
                 met = rdir / "metrics.json"
                 if comp.exists():
-                    info = json.loads(comp.read_text(encoding="utf-8"))
+                    try:
+                        info = json.loads(comp.read_text(encoding="utf-8-sig"))
+                    except Exception:
+                        info = {"note": "complete_non_json"}
                     entries[rname] = {"status": "completed", **info}
                     done_n += 1
                 elif met.exists():
